@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../services/partner_service.dart';
 import '../../services/sync_service.dart';
 import '../../services/toy/toy_models.dart';
+import '../../services/toy/public_toy_host.dart';
 import '../../services/toy/toy_remote.dart';
 import '../../services/toy/toy_service.dart';
 import 'toy_control_view.dart';
@@ -345,22 +346,26 @@ class ToyPartnerSections extends StatelessWidget {
 /// Shown over the whole app while a partner controls your toy, so it is never
 /// happening unseen - with Stop and Pause one tap away.
 class ToyRemoteBanner extends StatelessWidget {
-  const ToyRemoteBanner({super.key, required this.child, this.host});
+  const ToyRemoteBanner({super.key, required this.child, this.host, this.publicHost});
 
   final Widget child;
   final ToyRemoteHost? host;
+  final PublicToyHost? publicHost;
 
   @override
   Widget build(BuildContext context) {
     final host = this.host ?? ToyRemoteHost.instance;
+    final pub = publicHost ?? PublicToyHost.instance;
     return Stack(
       children: [
         child,
         ListenableBuilder(
-          listenable: host,
+          listenable: Listenable.merge([host, pub]),
           builder: (context, _) {
             final c = host.controller;
-            if (c == null) return const SizedBox.shrink();
+            final visitor = c == null && pub.steering ? pub.turn?.member : null;
+            if (c == null && visitor == null) return const SizedBox.shrink();
+            final who = c != null ? c.displayName : '${visitor!.label} (from your page)';
             final theme = Theme.of(context);
             return Positioned(
               left: 12,
@@ -383,7 +388,7 @@ class ToyRemoteBanner extends StatelessWidget {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              '${c.displayName} is controlling your toy',
+                              '$who is controlling your toy',
                               style: TextStyle(
                                 color: theme.colorScheme.onPrimaryContainer,
                                 fontWeight: FontWeight.w600,
@@ -391,13 +396,14 @@ class ToyRemoteBanner extends StatelessWidget {
                             ),
                           ),
                           TextButton(
-                            onPressed: () => host.setPaused(true),
+                            onPressed: () => c != null ? host.setPaused(true) : pub.setPaused(true),
                             child: const Text('Pause'),
                           ),
                           FilledButton(
                             style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
-                            onPressed: host.stopNow,
-                            child: const Text('Stop'),
+                            // A visitor's Stop ends their turn: the next in line gets it.
+                            onPressed: c != null ? host.stopNow : pub.skip,
+                            child: Text(c != null ? 'Stop' : 'Skip'),
                           ),
                         ]),
                       ),

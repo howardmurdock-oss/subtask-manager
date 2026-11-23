@@ -6,6 +6,8 @@ import 'core/sound/sound_service.dart';
 import 'core/notifications/notification_service.dart';
 import 'services/order_engine.dart';
 import 'services/sync_service.dart';
+import 'services/toy/toy_remote.dart';
+import 'services/toy/public_toy_host.dart';
 import 'services/toy/toy_peer.dart';
 import 'services/storage_service.dart';
 import 'services/partner_service.dart';
@@ -70,6 +72,10 @@ void main(List<String> args) async {
   syncService.attachTimerService(timerService);
   timerService.refreshAll();
   timerService.startWatching();
+  // Toy control from the player's public page: off until they switch it on,
+  // and off again whenever the app closes.
+  ToyRemoteHost.instance.publicGate = PublicToyHost.instance;
+  PublicToyHost.instance.start(_ProfileToyContext(timerService));
   // subtaskmanager:// links ("Open in the app"), and this app as a visitor to
   // other people's public timers.
   await AppLinks.instance.init(args);
@@ -225,4 +231,16 @@ class _OrdersAppState extends State<OrdersApp> with WidgetsBindingObserver {
           : ToyRemoteBanner(child: child!),
     );
   }
+}
+
+/// The player's public page, for toy control from it.
+class _ProfileToyContext implements PublicToyContext {
+  _ProfileToyContext(this._timers);
+  final ChastityTimerService _timers;
+  @override
+  String? get profileId => _timers.profile?.profileId;
+  @override
+  String? get profileKey => _timers.profile?.key;
+  @override
+  Listenable? get changes => _timers;
 }

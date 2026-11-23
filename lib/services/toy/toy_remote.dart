@@ -52,6 +52,47 @@ Map<String, dynamic>? _open(String frame, String secret) {
   }
 }
 
+/// Carries out one command from whoever is steering: a partner, or a visitor
+/// to the public page. The owner's strength cap is applied by ToyService.
+void applyToyCommand(ToyPlayer player, Map<String, dynamic> body) {
+  int intOf(String key, int fallback) => (body[key] as num?)?.toInt() ?? fallback;
+  switch (body['t']) {
+    case 'level':
+      player.setLevel(intOf('v', 0).clamp(0, 20));
+      break;
+    case 'pattern':
+      final p = ToyPatternInfo.fromName(body['p'] as String?);
+      if (p != null) player.playPattern(p, intOf('v', 12).clamp(1, 20));
+      break;
+    case 'strength':
+      player.setStrength(intOf('v', 12).clamp(1, 20));
+      break;
+    case 'metronome':
+      final cfg = body['cfg'];
+      if (cfg is Map) {
+        try {
+          player.startMetronome(
+            CadenceConfig.fromJson(Map<String, dynamic>.from(cfg)),
+            seconds: intOf('secs', 0).clamp(0, 3 * 60 * 60),
+            strength: intOf('v', 12).clamp(1, 20),
+          );
+        } catch (_) {}
+      }
+      break;
+    case 'metronomeUpdate':
+      final cfg = body['cfg'];
+      if (cfg is Map) {
+        try {
+          player.updateMetronome(CadenceConfig.fromJson(Map<String, dynamic>.from(cfg)));
+        } catch (_) {}
+      }
+      break;
+    case 'stop':
+      player.stop();
+      break;
+  }
+}
+
 /// A frame from the room itself, rather than relayed from a person.
 class ToyPresence {
   const ToyPresence({required this.ownerOnline, required this.controllers});
@@ -73,8 +114,8 @@ class ToyPresence {
   }
 }
 
-Future<HubChannel> _connectOverIo(Uri url) async {
-  final socket = await WebSocket.connect(url.toString()).timeout(const Duration(seconds: 10));
+Future<HubChannel> _connectOverIo(Uri url, [Map<String, String>? headers]) async {
+  final socket = await WebSocket.connect(url.toString(), headers: headers).timeout(const Duration(seconds: 10));
   return _IoChannel(socket);
 }
 
@@ -101,9 +142,14 @@ class ToyRoomSocket {
     required this.onFrame,
     this.onConnectedChanged,
     HubConnector? connector,
-  }) : _connect = connector ?? _connectOverIo;
+    this.url,
+    Map<String, String>? headers,
+  }) : _connect = connector ?? ((u) => _connectOverIo(u, headers));
 
   final String topic;
+
+  /// Somewhere other than a partner room (a profile's public room).
+  final Uri? url;
 
   /// 'owner' or 'ctl'.
   final String role;
@@ -136,7 +182,7 @@ class ToyRoomSocket {
   Future<void> _attempt() async {
     if (!_wanted || _channel != null) return;
     try {
-      final channel = await _connect(urlFor(topic, role));
+      final channel = await _connect(url ?? urlFor(topic, role));
       if (!_wanted) {
         await channel.close();
         return;
@@ -198,6 +244,24 @@ class ToyRoomSocket {
   }
 }
 
+/// Toy control from the owner's public page, as far as partners are
+/// concerned (PublicToyHost).
+abstract class ToyPublicGate implements Listenable {
+  /// Whether [partner]'s commands may reach the toy now.
+  bool partnerMayControl(PartnerContact partner);
+
+  /// [partner] is steering: on their turn in the queue, or taking over.
+  void partnerSteering(PartnerContact partner);
+
+  /// The partner who was steering let go.
+  void partnerReleased();
+  void partnerJoin(PartnerContact partner, {required bool showName});
+  void partnerLeave(PartnerContact partner);
+
+  /// What [partner]'s panel shows of the queue, or null when it is off.
+  Map<String, dynamic>? partnerView(PartnerContact partner);
+}
+
 /// What the owner's device needs from the rest of the app.
 abstract class ToyRemoteContext {
   String get myCode;
@@ -254,6 +318,23 @@ class ToyRemoteHost extends ChangeNotifier {
   final Set<String> _allowed = {};
   int _cap = 20;
   bool _paused = false;
+
+  /// Public control from the owner's page, when there is any.
+  ToyPublicGate? _gate;
+  ToyPublicGate? get publicGate => _gate;
+  set publicGate(ToyPublicGate? gate) {
+    _gate?.removeListener(_onGateChanged);
+    _gate = gate;
+    gate?.addListener(_onGateChanged);
+  }
+
+  /// The queue moved on: a partner whose turn is over stops steering.
+  void _onGateChanged() {
+    final code = _controller;
+    final c = code == null ? null : _contactByCode(code);
+    if (c != null && _gate != null && !_gate!.partnerMayControl(c)) _release(stopToy: true);
+    _scheduleState();
+  }
 
   String? _controller;
   DateTime? _lastHeard;
@@ -451,6 +532,7 @@ class ToyRemoteHost extends ChangeNotifier {
     _lastHeard = null;
     _toyService.outputCap = null;
     if (had && stopToy) _player.stop();
+    if (had) _gate?.partnerReleased();
     if (had) {
       _scheduleState();
       notifyListeners();
@@ -499,7 +581,18 @@ class ToyRemoteHost extends ChangeNotifier {
       if (_controller == code) _lastHeard = DateTime.now();
       return;
     }
+    if (type == 'queueJoin') {
+      _gate?.partnerJoin(sender, showName: body['showName'] == true);
+      _sendStateTo(sender);
+      return;
+    }
+    if (type == 'queueLeave') {
+      _gate?.partnerLeave(sender);
+      _sendStateTo(sender);
+      return;
+    }
     if (type == 'bye') {
+      _gate?.partnerLeave(sender);
       _watching.remove(code);
       _closeLine(code);
       if (_controller == code) _release(stopToy: true);
@@ -511,6 +604,12 @@ class ToyRemoteHost extends ChangeNotifier {
     }
 
     if (_paused || !_toyService.isConnected) {
+      _sendStateTo(sender);
+      return;
+    }
+    // Public control is on: in the queue like everyone else, unless the
+    // owner lets partners take over.
+    if (_gate != null && !_gate!.partnerMayControl(sender)) {
       _sendStateTo(sender);
       return;
     }
@@ -536,39 +635,14 @@ class ToyRemoteHost extends ChangeNotifier {
       _controller = code;
       notifyListeners();
     }
+    _gate?.partnerSteering(sender);
     _lastHeard = DateTime.now();
     _toyService.outputCap = _cap;
     _apply(body);
   }
 
   void _apply(Map<String, dynamic> body) {
-    int intOf(String key, int fallback) => (body[key] as num?)?.toInt() ?? fallback;
-    switch (body['t']) {
-      case 'level':
-        _player.setLevel(intOf('v', 0));
-        break;
-      case 'pattern':
-        final p = ToyPatternInfo.fromName(body['p'] as String?);
-        if (p != null) _player.playPattern(p, intOf('v', 12));
-        break;
-      case 'strength':
-        _player.setStrength(intOf('v', 12));
-        break;
-      case 'metronome':
-        final cfg = body['cfg'];
-        if (cfg is Map) {
-          _player.startMetronome(
-            CadenceConfig.fromJson(Map<String, dynamic>.from(cfg)),
-            seconds: intOf('secs', 0).clamp(0, 3 * 60 * 60),
-            strength: intOf('v', 12),
-          );
-        }
-        break;
-      case 'metronomeUpdate':
-        final cfg = body['cfg'];
-        if (cfg is Map) _player.updateMetronome(CadenceConfig.fromJson(Map<String, dynamic>.from(cfg)));
-        break;
-    }
+    applyToyCommand(_player, body);
     _scheduleState();
   }
 
@@ -647,6 +721,7 @@ class ToyRemoteHost extends ChangeNotifier {
       'speed': _toyService.currentSpeed,
       'youControl': controller != null && controller == PartnerService.normalizeCode(partner.pairingCode),
       'controllerName': controllerContact?.displayName,
+      'public': _gate?.partnerView(partner),
     };
   }
 
@@ -702,6 +777,36 @@ class RemoteToyState {
   double? get progress => (raw['progress'] as num?)?.toDouble();
   bool get youControl => raw['youControl'] == true;
   String? get controllerName => raw['controllerName'] as String?;
+
+  /// The owner's public queue, when their toy is open to their page.
+  PublicQueueInfo? get public {
+    final p = raw['public'];
+    return p is Map ? PublicQueueInfo(Map<String, dynamic>.from(p)) : null;
+  }
+}
+
+/// A partner's view of the owner's public queue.
+class PublicQueueInfo {
+  const PublicQueueInfo(this.raw);
+  final Map<String, dynamic> raw;
+
+  /// Partners take over without queueing.
+  bool get override => raw['override'] == true;
+  bool get paused => raw['paused'] == true;
+  int? get position => (raw['position'] as num?)?.toInt();
+  bool get yourTurn => raw['yourTurn'] == true;
+  bool get inQueue => position != null || yourTurn;
+  Map<String, dynamic>? get turn => raw['turn'] is Map ? Map<String, dynamic>.from(raw['turn'] as Map) : null;
+  String get turnName => (turn?['name'] as String?) ?? 'Anonymous';
+  DateTime? get turnEndsAt {
+    final ms = (turn?['endsAt'] as num?)?.toInt();
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  List<String> get waitingNames => [
+        for (final m in (raw['waiting'] as List? ?? const []))
+          if (m is Map) (m['you'] == true ? 'You' : (m['name'] as String?) ?? 'Anonymous'),
+      ];
 }
 
 /// A partner's side: steering someone else's toy from a control panel.
@@ -958,6 +1063,10 @@ class ToyRemoteController extends ChangeNotifier {
     _pendingLevel = null;
     _send({'t': 'stop'});
   }
+
+  /// Into the owner's public queue, or out of it.
+  void joinQueue({required bool showName}) => _send({'t': 'queueJoin', 'showName': showName});
+  void leaveQueue() => _send({'t': 'queueLeave'});
 
   Future<void> close() async {
     _heartbeat?.cancel();

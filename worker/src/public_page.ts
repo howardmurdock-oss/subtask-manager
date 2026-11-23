@@ -1,3 +1,4 @@
+import { toyCardCss, toyCardHtml, toyCardScript } from './public_toy_page.ts';
 /**
  * The page behind a public timer link: what a stranger sees and votes on.
  *
@@ -178,6 +179,7 @@ ${siteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
   .chat-send-btn:hover { opacity:0.9; }
   .msg-input { width:100%; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--text); padding:10px 12px; font:inherit; font-size:14px; margin-top:6px; margin-bottom:10px; }
   .msg-input:focus { outline:none; border-color:var(--accent); }
+${profile ? toyCardCss : ''}
 </style>
 </head>
 <body>
@@ -206,6 +208,7 @@ ${siteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
   <div id="cf"></div>
   <div class="msg" id="msg" role="status"></div>
   <div class="foot" id="votefoot">Each vote counts once toward a daily limit set by the person who's locked.</div>
+${profile ? toyCardHtml() : ''}
   <div class="chat-card" id="msgSection" hidden>
     <div class="chat-header">
       <div>
@@ -270,7 +273,7 @@ ${siteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
 <div class="overlay" id="age" hidden>
   <div class="sheet">
     <h2>Adults only</h2>
-    <p>This page takes orders for an adult's chastity play, and can show explicit photos. Are you of legal age where you live?</p>
+    <p>This page is part of an adult's chastity play: it can take orders, show explicit photos, and let you control an adult toy. Are you of legal age where you live?</p>
     <div class="row"><button class="plain" id="ageNo">No</button><button id="ageYes">Yes, I am</button></div>
   </div>
 </div>
@@ -496,6 +499,10 @@ ${siteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
       }
       offset = s.now - Date.now();
       render();
+      if (isProfile) {
+        toyStatus(s.toy || null);
+        if (s.toy && s.toy.status === 'live') adultCheck();
+      }
       if (isProfile && profile && profile.acceptMessages) {
         updateNickUi();
         if (!chatPollScheduled) {
@@ -1180,6 +1187,7 @@ ${siteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     $('chatNickInput').addEventListener('input', noteUserInteraction);
   }
 
+${profile ? toyCardScript : ''}
   load();
   setInterval(render, 1000);
 })();
