@@ -1139,11 +1139,11 @@ ${profile ? toyCardHtml() : ''}
   }
 
   if (siteKey) {
-    window.onTurnstile = (t) => { token = t; ordersShown = ''; render(); };
+    window.onTurnstile = (t) => { token = t; ordersShown = ''; render(); if (typeof toyRender === 'function') toyRender(); };
     const wait = setInterval(() => {
       if (!window.turnstile) return;
       clearInterval(wait);
-      window.turnstile.render('#cf', { sitekey: siteKey, callback: window.onTurnstile, 'expired-callback': () => { token = null; render(); } });
+      window.turnstile.render('#cf', { sitekey: siteKey, callback: window.onTurnstile, 'expired-callback': () => { token = null; render(); if (typeof toyRender === 'function') toyRender(); } });
     }, 200);
   }
 
