@@ -21,6 +21,7 @@
 
 import { TURN_TTL_SECONDS, ToyRoom, mintTurnLogin, toyRole, toyRoomName, validToyTopic } from './toy_room.ts';
 import { ChastityTimer, randomToken, sha256Hex } from './timer.ts';
+import { PublicToyRoom, cleanPtName, publicToyRoomName } from './public_toy.ts';
 import { expiredPage, profileGonePage, publicPage } from './public_page.ts';
 import { badgeSvg, embedPage, endedEmbedPage, previewText, type PublicView } from './embed.ts';
 import { pngResponse } from './preview_images.ts';
@@ -209,6 +210,11 @@ const DESKTOP_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
 export class TopicHub {
   private readonly sql: SqlStorage;
   private readonly ctx: DurableObjectState;
+  /** Only in a profile's public toy room (see public_toy.ts). */
+  private publicToy: PublicToyRoom | null = null;
+  private get ptoy(): PublicToyRoom {
+    return (this.publicToy ??= new PublicToyRoom(this.ctx));
+  }
 
   constructor(ctx: DurableObjectState, _env: Env) {
     this.ctx = ctx;
@@ -237,6 +243,15 @@ export class TopicHub {
       return json(this.publish(body.payload, body.kind ?? 'sync'));
     }
 
+    // A profile's public toy room: asked by the Worker, never by the app.
+    if (url.pathname === '/ptoy-status') return json(await this.ptoy.status());
+    if (request.method === 'POST' && url.pathname === '/ptoy-join') {
+      const body = (await request.json().catch(() => ({}))) as any;
+      if (typeof body.who !== 'string' || !body.who) return json({ error: 'bad-request' }, 400);
+      const r = await this.ptoy.join(body.who, cleanPtName(body.name), body.showName === true, body.chatOnly === true);
+      return r.ok ? json({ member: r.id }) : json({ error: r.error }, r.error === 'blocked' ? 403 : 409);
+    }
+
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return json({ error: 'expected a websocket upgrade' }, 426);
     }
@@ -245,6 +260,12 @@ export class TopicHub {
       const role = toyRole(url.searchParams.get('role'));
       if (!role) return json({ error: 'role is required' }, 400);
       return new ToyRoom(this.ctx).accept(role);
+    }
+    if (url.pathname === '/ptoy') {
+      if (url.searchParams.get('role') === 'owner') return this.ptoy.acceptOwner();
+      const who = request.headers.get('X-Ptoy-Who');
+      if (!who) return json({ error: 'who is required' }, 400);
+      return this.ptoy.acceptVisitor(who);
     }
 
     const since = Number(url.searchParams.get('since') ?? '0');
@@ -305,6 +326,10 @@ export class TopicHub {
   // Hibernation handlers. Without these an idle connection would keep the
   // object resident, which is what makes staying connected all day free.
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (PublicToyRoom.isSocket(this.ctx, ws)) {
+      await this.ptoy.message(ws, message);
+      return;
+    }
     if (ToyRoom.isToySocket(this.ctx, ws)) {
       new ToyRoom(this.ctx).message(ws, message);
       return;
@@ -313,6 +338,7 @@ export class TopicHub {
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    if (PublicToyRoom.isSocket(this.ctx, ws)) await this.ptoy.closed(ws);
     if (ToyRoom.isToySocket(this.ctx, ws)) new ToyRoom(this.ctx).closed(ws);
     try {
       // 1006 is "abnormal closure" and may not be sent back.
@@ -323,7 +349,13 @@ export class TopicHub {
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
+    if (PublicToyRoom.isSocket(this.ctx, ws)) await this.ptoy.closed(ws);
     if (ToyRoom.isToySocket(this.ctx, ws)) new ToyRoom(this.ctx).closed(ws);
+  }
+
+  /** Only a public toy room sets alarms: its turns run out on their own. */
+  async alarm(): Promise<void> {
+    await this.ptoy.alarm();
   }
 }
 
@@ -1317,6 +1349,12 @@ async function handleProfileOp(request: Request, env: Env, profileId: string, op
     case 'view':
       return json(await profileSummary(env.DB, row));
 
+    case 'toy': {
+      // The player's app, joining its public toy room while it is open.
+      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'expected a websocket upgrade' }, 426);
+      return publicToyStub(env, row.id).fetch(new Request('https://hub.internal/ptoy?role=owner', request));
+    }
+
     case 'settings': {
       const name = 'name' in body ? cleanName(body.name) : row.name;
       const showHistory = typeof body.showHistory === 'boolean' ? (body.showHistory ? 1 : 0) : row.show_history;
@@ -1475,6 +1513,10 @@ async function handleProfileOp(request: Request, env: Env, profileId: string, op
   return json({ error: 'not found' }, 404);
 }
 
+function publicToyStub(env: Env, profileId: string): DurableObjectStub {
+  return env.TOPIC_HUB.get(env.TOPIC_HUB.idFromName(publicToyRoomName(profileId)));
+}
+
 async function handlePublicProfile(request: Request, env: Env, publicId: string, op: string): Promise<Response> {
   const row = await profileByPublicId(env.DB, publicId);
   if (!row) {
@@ -1483,6 +1525,24 @@ async function handlePublicProfile(request: Request, env: Env, publicId: string,
     if (op === 'badge.png' || op === 'preview.png') return pngResponse(op === 'preview.png' ? 'preview' : 'badge', 'ended');
     if (op === 'state') return withCors(json({ error: 'no such profile' }, 404));
     return new Response(profileGonePage(), { status: 404, headers: PAGE_HEADERS });
+  }
+
+  if (op === 'toy') {
+    // A visitor's page, watching the queue (and steering, on their turn).
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return withCors(json({ error: 'expected a websocket upgrade' }, 426));
+    const headers = new Headers(request.headers);
+    headers.set('X-Ptoy-Who', await visitorLooking(request, env, publicId));
+    return publicToyStub(env, row.id).fetch(new Request('https://hub.internal/ptoy?role=visitor', { method: 'GET', headers }));
+  }
+
+  if (op === 'toy-join' && request.method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const visitor = await visitorOf(request, env, publicId, body.turnstileToken);
+    if (!visitor) return withCors(json({ error: 'turnstile' }, 403));
+    return withCors(await publicToyStub(env, row.id).fetch('https://hub.internal/ptoy-join', {
+      method: 'POST',
+      body: JSON.stringify({ who: visitor, name: body.name, showName: body.showName === true, chatOnly: body.chatOnly === true }),
+    }));
   }
 
   if (op === 'message' && request.method === 'POST') {
@@ -1589,8 +1649,16 @@ async function handlePublicProfile(request: Request, env: Env, publicId: string,
   const url = `https://subtaskmanager.com/p/${publicId}`;
 
   switch (op) {
-    case 'state':
-      return withCors(json(state));
+    case 'state': {
+      let toy = null;
+      try {
+        const r = await publicToyStub(env, row.id).fetch('https://hub.internal/ptoy-status');
+        if (r.ok) toy = await r.json();
+      } catch {
+        // No toy card this time.
+      }
+      return withCors(json({ ...state, toy }));
+    }
     case 'embed':
       return new Response(embedPage(url, true), { headers: EMBED_HEADERS });
     case 'badge.svg':
@@ -1806,13 +1874,13 @@ export default {
       return handleProfileOp(request, env, profileRoute[1], profileRoute[2], profileRoute[3]).catch((e) => json({ error: String(e) }, 500));
     }
     const publicProfileRoute = url.pathname.match(
-      /^\/p\/([A-Za-z0-9_-]{6,32})(?:\/(state|message|chat|order|review|proof|embed|badge\.svg|badge\.png|preview\.png))?\/?$/,
+      /^\/p\/([A-Za-z0-9_-]{6,32})(?:\/(state|message|chat|order|review|proof|toy|toy-join|embed|badge\.svg|badge\.png|preview\.png))?\/?$/,
     );
     if (publicProfileRoute) {
       if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: PUBLIC_CORS });
       const op = publicProfileRoute[2] ?? '';
       if (op === 'state' && !(await withinLimit(env.TIMER_PUBLIC_LIMIT, ip))) return withCors(slowDown());
-      if ((op === 'message' || op === 'order' || op === 'chat') && !(await withinLimit(env.TIMER_PUBLIC_LIMIT, ip))) return withCors(slowDown());
+      if ((op === 'message' || op === 'order' || op === 'chat' || op === 'toy' || op === 'toy-join') && !(await withinLimit(env.TIMER_PUBLIC_LIMIT, ip))) return withCors(slowDown());
       return handlePublicProfile(request, env, publicProfileRoute[1], op).catch((e) => withCors(json({ error: String(e) }, 500)));
     }
     if (url.pathname.startsWith('/p/') && (request.method === 'GET' || request.method === 'HEAD')) {

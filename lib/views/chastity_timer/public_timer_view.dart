@@ -1,3 +1,5 @@
+import '../../services/sync_service.dart';
+import '../toy/toy_control_view.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -177,10 +179,50 @@ class _PublicTimerViewState extends State<PublicTimerView> with WidgetsBindingOb
                       if (widget.kind == 'p' && (page.bio != null || page.socials.isNotEmpty || page.acceptMessages))
                         _profileHeaderCard(page, theme),
                       _timerCard(page, theme),
+                      if (widget.kind == 'p' && page.toy != null) _toyCard(page, visitor, theme),
                       ..._ordersSection(page, visitor, theme),
                     ],
                   ),
                 ),
+    );
+  }
+
+  /// The player's toy: offline, connected, or open to visitors for turns.
+  Widget _toyCard(PublicPage page, PublicVisitorService visitor, ThemeData theme) {
+    final toy = page.toy!;
+    final status = toy['status'] as String? ?? 'offline';
+    final toys = ((toy['toys'] as List?) ?? const []).whereType<String>().toList();
+    final live = status == 'live';
+    final name = toy['toy'] as String?;
+    final waiting = (toy['waiting'] as num?)?.toInt() ?? 0;
+    return Card(
+      key: const Key('public-page-toy'),
+      child: ListTile(
+        leading: Icon(live ? Icons.sensors_rounded : Icons.toys_outlined, color: live ? Colors.pinkAccent : null),
+        title: Text(live
+            ? '${name ?? 'Their toy'} is open to visitors'
+            : status == 'connected'
+                ? '${name ?? 'Toy'} is connected'
+                : 'Toy offline'),
+        subtitle: Text(live
+            ? (waiting == 0 ? 'Nobody waiting. Take a turn.' : '$waiting waiting.')
+            : toys.isEmpty
+                ? ''
+                : toys.join(' · ')),
+        trailing: live
+            ? FilledButton(
+                key: const Key('public-page-toy-open'),
+                onPressed: () => ToyControlView.openPublic(
+                  context,
+                  publicId: page.id,
+                  visitorService: visitor,
+                  ownerName: page.name,
+                  myName: visitor.chatNickname ?? context.read<SyncService>().nickname,
+                ),
+                child: const Text('Take a turn'),
+              )
+            : null,
+      ),
     );
   }
 

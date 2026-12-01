@@ -53,6 +53,9 @@ class PublicPage {
 
   bool get acceptMessages => state['acceptMessages'] == true;
   String? get bio => state['bio'] as String?;
+
+  /// The player's toy, as their page shows it: null when there is no card.
+  Map<String, dynamic>? get toy => state['toy'] is Map ? Map<String, dynamic>.from(state['toy'] as Map) : null;
   List<ProfileSocial> get socials => ((state['socials'] as List?) ?? const [])
       .whereType<Map>()
       .map((m) => ProfileSocial.fromJson(Map<String, dynamic>.from(m)))
@@ -329,6 +332,20 @@ class PublicVisitorService extends ChangeNotifier {
         .map((m) => ProfileChatMessage.fromJson(Map<String, dynamic>.from(m)))
         .toList();
   }
+
+  /// As this device, for the toy queue's socket.
+  Map<String, String> get deviceHeaders => _deviceHeaders;
+
+  /// Into the queue for a player's toy. Needs this app's one-time check:
+  /// without it the answer is 'turnstile'.
+  /// With [chatOnly], into the page's chat without queueing.
+  Future<VisitorResponse> joinToyQueue(String publicId, {String? name, required bool showName, bool chatOnly = false}) =>
+      _call(
+        'POST',
+        Uri.parse('$siteBase/p/$publicId/toy-join'),
+        headers: _deviceHeaders,
+        body: {'name': showName ? name : null, 'showName': showName, if (chatOnly) 'chatOnly': true},
+      );
 
   /// Sends a chat message to a public profile owner.
   Future<VisitorResponse> sendProfileChatMessage(

@@ -28,6 +28,7 @@ import 'quests/quests_hub_view.dart';
 import 'chastity_timer/timer_invite.dart';
 import '../services/app_links.dart';
 import '../services/public_visitor_service.dart';
+import 'toy/toy_control_view.dart';
 import 'chastity_timer/public_timer_view.dart';
 import 'chastity_timer/visitor_profile_chat_view.dart';
 import 'tour/app_tour.dart';
@@ -154,7 +155,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver imp
     }
     final page = AppLinks.publicPageOf(uri);
     if (page == null) return;
-    if (page.chat) {
+    if (page.toy) {
+      final visitors = context.read<PublicVisitorService>();
+      ToyControlView.openPublic(
+        context,
+        publicId: page.id,
+        visitorService: visitors,
+        myName: visitors.chatNickname ?? context.read<SyncService>().nickname,
+      );
+    } else if (page.chat) {
       Navigator.of(context).push(MaterialPageRoute(builder: (_) => VisitorProfileChatView(publicId: page.id)));
     } else {
       Navigator.of(context).push(MaterialPageRoute(builder: (_) => PublicTimerView(kind: page.kind, id: page.id)));
