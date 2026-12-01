@@ -7,8 +7,23 @@ import '../../services/toy/toy_models.dart';
 import '../../services/toy/public_toy_host.dart';
 import '../../services/toy/toy_remote.dart';
 import '../../services/toy/toy_service.dart';
+import 'public_toy_section.dart';
 import 'toy_control_view.dart';
 import 'toy_manager_sheet.dart';
+
+/// The app's navigator, for what the banner above it opens (the page chat).
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+
+/// Your page's chat on its own, over whatever screen you're on.
+Future<void> showPublicChatSheet(BuildContext context, PublicToyHost host) => showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(12, 0, 12, 12 + MediaQuery.of(ctx).viewInsets.bottom),
+        child: SingleChildScrollView(child: PublicChatPanel(host: host)),
+      ),
+    );
 
 /// Your own toy on the player's main screen: connect it, control it, and see
 /// whether a partner is steering it, without going into Settings. Hidden for
@@ -359,6 +374,70 @@ class ToyRemoteBanner extends StatelessWidget {
     return Stack(
       children: [
         child,
+        ListenableBuilder(
+          listenable: pub,
+          builder: (context, _) {
+            final line = pub.chatPopup;
+            if (line == null) return const SizedBox.shrink();
+            final theme = Theme.of(context);
+            return Positioned(
+              left: 12,
+              right: 12,
+              top: 0,
+              child: SafeArea(
+                bottom: false,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Material(
+                        key: const Key('public-chat-popup'),
+                        elevation: 6,
+                        borderRadius: BorderRadius.circular(16),
+                        color: theme.colorScheme.secondaryContainer,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () {
+                            pub.dismissChatPopup();
+                            final nav = appNavigatorKey.currentContext;
+                            if (nav != null) showPublicChatSheet(nav, pub);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 8, 4, 8),
+                            child: Row(children: [
+                              Icon(Icons.chat_bubble_rounded, color: theme.colorScheme.onSecondaryContainer),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(children: [
+                                    TextSpan(
+                                      text: '${line.label ?? 'Someone'} on your page: ',
+                                      style: const TextStyle(fontWeight: FontWeight.bold),
+                                    ),
+                                    TextSpan(text: line.text),
+                                  ]),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: theme.colorScheme.onSecondaryContainer),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Dismiss',
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                onPressed: pub.dismissChatPopup,
+                              ),
+                            ]),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
         ListenableBuilder(
           listenable: Listenable.merge([host, pub]),
           builder: (context, _) {

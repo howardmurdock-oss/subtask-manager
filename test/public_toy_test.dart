@@ -60,10 +60,8 @@ class _Chan implements HubChannel {
 }
 
 class _Profile implements PublicToyContext {
-  _Profile({this.id = 'profile123', this.key = 'secret-key'});
-  @override
-  String? id;
-  String? key;
+  String? id = 'profile123';
+  String? key = 'secret-key';
   final notifier = ChangeNotifier();
   @override
   String? get profileId => id;
@@ -240,6 +238,68 @@ void main() {
     expect(room.of('block').single['ref'], 'r9');
   });
 
+  group('chat', () {
+    Map<String, dynamic> line(int id, String text, {String? ref = 'r1', String? label = 'Sam', String from = 'visitor'}) =>
+        {'id': id, 'at': 0, 'from': from, 'ref': ref, 'label': label, 'to': null, 'toLabel': null, 'text': text};
+
+    test('who may talk goes to the room with the other settings, and is kept', () async {
+      await host.setLive(true);
+      await _settle();
+      await host.setChatWho(PublicChatWho.control);
+      expect((room.of('config').last['settings'] as Map)['chatWho'], 'control');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(PublicToyHost.chatWhoKey), 'control');
+    });
+
+    test('saying something: to everyone, or privately to one person', () async {
+      await host.setLive(true);
+      await _settle();
+      host.say('  hi all ');
+      host.say('just you', to: 'r1');
+      expect(room.of('say').map((m) => [m['text'], m['to']]), [
+        ['hi all', null],
+        ['just you', 'r1'],
+      ]);
+      await host.setLive(false);
+      host.say('nobody hears this');
+      expect(room.of('say'), hasLength(2));
+    });
+
+    test('the log, new lines, blocked people\'s lines going, and nothing after the session', () async {
+      await host.setLive(true);
+      await _settle();
+      frame({'t': 'chatlog', 'msgs': [line(1, 'one'), line(2, 'hello', from: 'player', ref: null, label: null)]});
+      frame({'t': 'chat', 'msg': line(3, 'three', ref: 'r2', label: 'Anonymous 1')});
+      expect(host.chat.map((c) => c.text), ['one', 'hello', 'three']);
+      expect(host.chat[1].fromPlayer, true);
+      frame({'t': 'chatdel', 'ids': [1]});
+      expect(host.chat.map((c) => c.text), ['hello', 'three']);
+      host.blockRef('r2');
+      expect(room.of('block').single['ref'], 'r2');
+      await host.setLive(false);
+      expect(host.chat, isEmpty);
+    });
+
+    test('a visitor\'s message pops up unless the chat is on screen', () async {
+      await host.setLive(true);
+      await _settle();
+      frame({'t': 'chat', 'msg': line(1, 'hey')});
+      expect(host.chatPopup?.text, 'hey');
+      host.chatShown();
+      expect(host.chatPopup, isNull);
+      frame({'t': 'chat', 'msg': line(2, 'again')});
+      expect(host.chatPopup, isNull);
+      host.chatHidden();
+      frame({'t': 'chat', 'msg': line(3, 'from you', from: 'player', ref: null, label: null)});
+      expect(host.chatPopup, isNull, reason: 'your own words don\'t pop up');
+    });
+
+    test('anonymous people carry their number everywhere', () {
+      final m = PublicQueueMember.fromJson({'ref': 'r1', 'name': null, 'label': 'Anonymous 2', 'showName': false});
+      expect(m.label, 'Anonymous 2');
+    });
+  });
+
   group('partners', () {
     final alex = PartnerContact(displayName: 'Alex', pairingCode: 'ALEX01', pairingSecret: 'a' * 32);
 
@@ -285,8 +345,8 @@ void main() {
       final view = host.partnerView(alex)!;
       expect((view['turn'] as Map)['name'], isNull, reason: 'Sam chose not to show it');
       expect(view['waiting'], [
-        {'name': 'Robin', 'you': false},
-        {'name': null, 'you': true},
+        {'name': 'Robin', 'label': 'Robin', 'you': false},
+        {'name': null, 'label': 'Anonymous', 'you': true},
       ]);
       expect(view['position'], 2);
     });

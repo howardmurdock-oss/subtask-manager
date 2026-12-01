@@ -52,6 +52,19 @@ export const toyCardCss = `
   .toy-meter { height:8px; border-radius:6px; background:var(--line); overflow:hidden; margin-top:8px; }
   .toy-meter > div { height:100%; width:0; background:var(--add); transition:width .2s; }
   .toy-warn { color:#fbbf24; font-size:13px; margin-top:6px; min-height:0; }
+  .toy-chat { margin-top:14px; }
+  .toy-chat-log { max-height:240px; min-height:60px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding:8px;
+                  border:1px solid var(--line); border-radius:12px; background:rgba(255,255,255,.02); margin-top:6px; }
+  .toy-chat-log .line { font-size:14px; line-height:1.35; word-break:break-word; }
+  .toy-chat-log .who { font-weight:700; margin-right:6px; }
+  .toy-chat-log .line.player .who { color:var(--add); }
+  .toy-chat-log .line.you .who { color:var(--accent); }
+  .toy-chat-log .line.private { background:rgba(244,114,182,.08); border-radius:8px; padding:4px 6px; }
+  .toy-chat-log .tag { font-size:11px; color:var(--muted); margin-left:6px; }
+  .toy-chat-empty { color:var(--muted); font-size:13px; text-align:center; margin:auto 0; }
+  .toy-chat-bar { display:flex; gap:8px; margin-top:8px; }
+  .toy-chat-bar input { flex:1; margin:0; }
+  .toy-chat-bar button { flex:none; padding:10px 14px; }
 `;
 
 export function toyCardHtml(): string {
@@ -73,13 +86,23 @@ export function toyCardHtml(): string {
         <div class="toy-pats" id="toyPats">${pats}</div>
         <div class="toy-muted" style="margin-top:8px">The metronome is in the app.</div>
       </div>
+      <div class="toy-chat" id="toyChat" hidden>
+        <div class="label" style="font-size:11px">Chat</div>
+        <div class="toy-chat-log" id="toyChatLog" aria-live="polite"><div class="toy-chat-empty" id="toyChatEmpty">Nothing said yet.</div></div>
+        <div class="toy-chat-bar" id="toyChatBar" hidden>
+          <input id="toyChatText" class="msg-input" placeholder="Say something" maxlength="300" autocomplete="off">
+          <button type="button" id="toyChatSend">Send</button>
+        </div>
+        <div class="toy-muted" id="toyChatNote" style="margin-top:6px"></div>
+      </div>
       <div class="label" style="font-size:11px;margin-top:14px">Queue</div>
       <ul class="toy-queue" id="toyQueue"></ul>
       <div class="toy-muted" id="toyQueueEmpty">Nobody waiting.</div>
       <div class="toy-join" id="toyJoin">
         <input id="toyName" class="msg-input" placeholder="Your name (optional)" maxlength="40">
-        <label><input type="checkbox" id="toyShowName"> Show my name in the queue</label>
+        <label><input type="checkbox" id="toyAnon"> <span id="toyAnonText">Stay anonymous: nobody sees your name, not even the player</span></label>
         <button type="button" class="toy-go" id="toyJoinBtn" style="width:100%">Join the queue</button>
+        <button type="button" class="plain" id="toyChatJoinBtn" style="width:100%;margin-top:8px;background:var(--line);color:var(--text)" hidden>Just chat</button>
       </div>
       <div class="toy-btns" id="toyLeaveRow" hidden><button type="button" class="plain" id="toyLeave" style="background:var(--line);color:var(--text)">Leave the queue</button></div>
       <div class="msg" id="toyMsg" role="status"></div>
@@ -102,7 +125,11 @@ export const toyCardScript = `
   let toyWs = null, toyWanted = false, toyBackoff = 1000, toyQ = null, toyToy = null, toyHad = false;
   let toyHb = null, toyLevelAt = 0, toyLevelTimer = null, toyPendingLevel = null, toyTitle = document.title, toyFlash = null;
   let toyMember = store.get(TOY_MEMBER, null);
+  let toyChat = [];
 
+  let toyWasJoined = false;
+  function toyClaim() { toySend({ t: 'claim', member: toyMember }); }
+  function toyForget() { toyMember = null; store.set(TOY_MEMBER, null); toyWasJoined = false; }
   function toySend(body) { try { if (toyWs && toyWs.readyState === 1) toyWs.send(JSON.stringify(body)); } catch {} }
   function toyCmd(cmd) { toySend({ t: 'cmd', cmd }); }
 
@@ -110,13 +137,18 @@ export const toyCardScript = `
     if (toyWs || !toyWanted) return;
     const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + base + '/toy');
     toyWs = ws;
-    ws.onopen = () => { toyBackoff = 1000; if (toyMember) toySend({ t: 'claim', member: toyMember }); };
+    ws.onopen = () => { toyBackoff = 1000; if (toyMember) toyClaim(); };
     ws.onmessage = (e) => {
       if (typeof e.data !== 'string' || e.data === 'pong') return;
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === 'queue') { toyQ = m; if (m.toy !== undefined) toyToy = m.toy; toyRender(); }
       else if (m.t === 'toy') { toyToy = m.toy; toyRender(); }
-      else if (m.t === 'blocked') { toyMember = null; store.set(TOY_MEMBER, null); $('toyMsg').textContent = "You've been taken out of the queue."; }
+      else if (m.t === 'claimed') { if (!m.ok) toyForget(); }
+      else if (m.t === 'blocked') { toyForget(); $('toyMsg').textContent = "You've been taken out of the queue."; }
+      else if (m.t === 'chatlog') { toyChat = Array.isArray(m.msgs) ? m.msgs : []; toyChatRender(); }
+      else if (m.t === 'chat' && m.msg) { toyChat = toyChat.filter((c) => c.id !== m.msg.id).concat([m.msg]).slice(-100); toyChatRender(); }
+      else if (m.t === 'chatdel') { const ids = m.ids || []; toyChat = toyChat.filter((c) => !ids.includes(c.id)); toyChatRender(); }
+      else if (m.t === 'chaterr') { toyChatErr = true; $('toyChatNote').textContent = m.error === 'slow-down' ? 'A little slower.' : "You can't chat right now."; }
     };
     ws.onclose = () => {
       toyWs = null;
@@ -138,6 +170,7 @@ export const toyCardScript = `
     pill.className = 'toy-pill' + (live ? ' live' : t.status === 'connected' ? ' on' : '');
     pill.textContent = live ? 'Open to you' : t.status === 'connected' ? 'Connected' : 'Offline';
     const who = profile && profile.name ? profile.name : 'They';
+    if (profile && profile.name) $('toyAnonText').textContent = 'Stay anonymous: nobody sees your name, not even ' + profile.name;
     const toys = (t.toys || []).join(' · ');
     $('toyLine').textContent = live
       ? who + (who === 'They' ? ' have' : ' has') + ' opened ' + (t.toy || 'their toy') + ' to visitors. Join the queue to take a turn.'
@@ -164,7 +197,7 @@ export const toyCardScript = `
     else if (q.hold === 'away') text = 'Reconnecting to their app…';
     else if (!turn) text = 'Nobody in control. Join the queue to take a turn.';
     else {
-      const name = turn.you ? 'You are' : (turn.name || 'Anonymous') + ' is';
+      const name = turn.you ? 'You are' : (turn.label || turn.name || 'Anonymous') + ' is';
       const grace = turn.graceEndsAt;
       const left = turn.endsAt - nowMs;
       text = name + ' in control · ' + (grace ? 'hands over in ' + mmss(grace - nowMs)
@@ -174,15 +207,28 @@ export const toyCardScript = `
 
     const items = (q.waiting || []).map((m) => {
       const li = document.createElement('li');
-      li.textContent = m.you ? 'You' + (m.name ? ' (' + m.name + ')' : '') : (m.name || 'Anonymous');
+      const label = m.label || m.name || 'Anonymous';
+      li.textContent = m.you ? 'You (' + label + ')' : label;
       if (m.you) li.className = 'you';
       return li;
     });
     $('toyQueue').replaceChildren(...items);
     $('toyQueueEmpty').hidden = items.length > 0;
 
+    // The room forgot us (the session ended, or we were blocked): start afresh.
+    if (you.joined) toyWasJoined = true;
+    else if (toyWasJoined) toyForget();
     const inQueue = !!you.inQueue;
+    const chatWho = (q.settings && q.settings.chatWho) || 'off';
     $('toyJoin').hidden = inQueue || !q.live;
+    $('toyChatJoinBtn').hidden = !(chatWho === 'everyone' && !you.joined);
+    if (!q.live && toyChat.length) { toyChat = []; toyChatRender(); }
+    $('toyChat').hidden = !q.live || chatWho === 'off';
+    $('toyChatBar').hidden = !you.canSay;
+    if (!toyChatErr) $('toyChatNote').textContent = you.canSay ? (you.label ? 'Chatting as ' + you.label + '.' : '')
+      : chatWho === 'everyone' ? 'Join to chat: the queue, or just the chat.'
+      : chatWho === 'queue' ? 'Join the queue to chat.'
+      : chatWho === 'control' ? 'Only the person in control can chat.' : '';
     $('toyLeaveRow').hidden = !inQueue;
     $('toyJoinBtn').disabled = !!siteKey && !token;
     $('toyJoinBtn').textContent = siteKey && !token ? 'Complete the check above to join' : 'Join the queue';
@@ -211,6 +257,37 @@ export const toyCardScript = `
       : act === 'metronome' ? 'Metronome' + (toyToy.bpm ? ' · ' + toyToy.bpm + ' BPM' : '') : 'Still';
     document.querySelectorAll('#toyPats button').forEach((b) => b.classList.toggle('on', act === 'pattern' && toyToy.pattern === b.dataset.p));
   }
+
+  let toyChatErr = false;
+  function toyChatRender() {
+    const log = $('toyChatLog');
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    const player = (profile && profile.name) || 'Player';
+    const lines = toyChat.map((c) => {
+      const div = document.createElement('div');
+      div.className = 'line' + (c.from === 'player' ? ' player' : '') + (c.you ? ' you' : '') + (c.private ? ' private' : '');
+      const who = document.createElement('span');
+      who.className = 'who';
+      who.textContent = c.from === 'player' ? player : c.you ? 'You' : (c.label || 'Anonymous');
+      div.append(who, document.createTextNode(c.text));
+      if (c.private) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'only you see this'; div.append(t); }
+      return div;
+    });
+    const empty = $('toyChatEmpty');
+    empty.hidden = lines.length > 0;
+    log.replaceChildren(empty, ...lines);
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  }
+
+  function toyChatSend() {
+    const text = $('toyChatText').value.trim();
+    if (!text) return;
+    toySend({ t: 'say', text });
+    $('toyChatText').value = '';
+    toyChatErr = false;
+  }
+  $('toyChatSend').onclick = toyChatSend;
+  $('toyChatText').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); toyChatSend(); } });
 
   function toyChime() {
     try {
@@ -276,37 +353,44 @@ export const toyCardScript = `
   });
 
   $('toyName').value = store.get('stm-ptoy-name', '') || (typeof visitorNick === 'string' ? visitorNick : '');
-  $('toyShowName').checked = store.get('stm-ptoy-show', false);
-  $('toyJoinBtn').onclick = async () => {
+  $('toyAnon').checked = store.get('stm-ptoy-anon', false);
+  const toyAnonSync = () => { $('toyName').disabled = $('toyAnon').checked; };
+  $('toyAnon').onchange = toyAnonSync;
+  toyAnonSync();
+  const toyJoinAs = async (chatOnly) => {
     if (!(await adultCheck())) return;
     $('toyJoinBtn').disabled = true;
+    $('toyChatJoinBtn').disabled = true;
     $('toyMsg').textContent = '';
-    const name = $('toyName').value.trim();
-    const showName = $('toyShowName').checked;
-    store.set('stm-ptoy-name', name);
-    store.set('stm-ptoy-show', showName);
+    const anon = $('toyAnon').checked;
+    const name = anon ? '' : $('toyName').value.trim();
+    const showName = !anon && !!name;
+    if (!anon) store.set('stm-ptoy-name', name);
+    store.set('stm-ptoy-anon', anon);
     try {
       const r = await fetch(base + '/toy-join', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name, showName, turnstileToken: token }),
+        body: JSON.stringify({ name, showName, chatOnly, turnstileToken: token }),
       });
       const body = await r.json().catch(() => ({}));
       if (r.ok && body.member) {
         toyMember = body.member;
         store.set(TOY_MEMBER, toyMember);
-        toySend({ t: 'claim', member: toyMember });
+        toyClaim();
       } else {
-        $('toyMsg').textContent = toyReasons[body.error] || "Couldn't join the queue. Try again.";
+        $('toyMsg').textContent = toyReasons[body.error] || "Couldn't join. Try again.";
       }
-    } catch { $('toyMsg').textContent = "Couldn't join the queue. Check your connection."; }
+    } catch { $('toyMsg').textContent = "Couldn't join. Check your connection."; }
+    $('toyChatJoinBtn').disabled = false;
     if (siteKey && window.turnstile) { token = null; window.turnstile.reset('#cf'); }
     toyRender();
   };
+  $('toyJoinBtn').onclick = () => toyJoinAs(false);
+  $('toyChatJoinBtn').onclick = () => toyJoinAs(true);
   $('toyLeave').onclick = () => {
+    // Out of the queue; still in the chat if that's open to everyone.
     toySend({ t: 'leave' });
-    toyMember = null;
-    store.set(TOY_MEMBER, null);
     $('toyMsg').textContent = '';
   };
 

@@ -224,6 +224,7 @@ class _OrdersAppState extends State<OrdersApp> with WidgetsBindingObserver {
       debugShowCheckedModeBanner: false,
       theme: themeProvider.themeData,
       home: rootScreen,
+      navigatorKey: appNavigatorKey,
       // While a partner controls your toy, say so on every screen - except
       // behind the PIN lock or the decoy, which must give nothing away.
       builder: (context, child) => security.isPanicModeActive || isLocked

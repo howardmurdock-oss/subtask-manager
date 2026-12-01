@@ -797,7 +797,7 @@ class PublicQueueInfo {
   bool get yourTurn => raw['yourTurn'] == true;
   bool get inQueue => position != null || yourTurn;
   Map<String, dynamic>? get turn => raw['turn'] is Map ? Map<String, dynamic>.from(raw['turn'] as Map) : null;
-  String get turnName => (turn?['name'] as String?) ?? 'Anonymous';
+  String get turnName => (turn?['label'] as String?) ?? (turn?['name'] as String?) ?? 'Anonymous';
   DateTime? get turnEndsAt {
     final ms = (turn?['endsAt'] as num?)?.toInt();
     return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
@@ -805,7 +805,7 @@ class PublicQueueInfo {
 
   List<String> get waitingNames => [
         for (final m in (raw['waiting'] as List? ?? const []))
-          if (m is Map) (m['you'] == true ? 'You' : (m['name'] as String?) ?? 'Anonymous'),
+          if (m is Map) (m['you'] == true ? 'You' : (m['label'] as String?) ?? (m['name'] as String?) ?? 'Anonymous'),
       ];
 }
 

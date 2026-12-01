@@ -26,7 +26,7 @@ function live(turnSecs = 60, keepWhenIdle = true): PtState {
   const s = emptyState();
   s.live = true;
   s.known = true;
-  s.settings = { turnSecs, keepWhenIdle };
+  s.settings = { turnSecs, keepWhenIdle, chatWho: 'queue' };
   return s;
 }
 
@@ -165,10 +165,10 @@ test('the queue shows names only where people chose to', () => {
   const view = publicView(s, 0, b.id);
   assert.equal(view.turn?.name, 'Alice');
   assert.deepEqual(view.waiting, [
-    { name: null, you: true },
-    { name: null, you: false },
+    { name: null, label: 'Anonymous 1', you: true },
+    { name: null, label: 'Anonymous 2', you: false },
   ]);
-  assert.deepEqual(view.you, { inQueue: true, position: 1, control: false });
+  assert.deepEqual(view.you, { joined: true, label: 'Anonymous 1', canSay: true, inQueue: true, position: 1, control: false });
   assert.ok(!JSON.stringify(view).includes(a.id), 'nobody learns another member\'s id');
   assert.ok(!JSON.stringify(view).includes('Bob'), 'an anonymous name never leaves the room');
   assert.equal(publicView(s, 0, a.id).you.control, true);
@@ -310,12 +310,13 @@ test('room: a session from switching on to a visitor steering the toy', async ()
   assert.equal(page.last('queue').live, true);
   const joined = await r.room.join('v1', 'Sam', false);
   assert.ok(joined.ok);
-  await r.say(page, { t: 'claim', member: joined.member.id });
+  await r.say(page, { t: 'claim', member: joined.id });
   assert.equal(page.last('queue').you.control, true);
 
   const ownerView = owner.last('queue');
-  assert.equal(ownerView.turn.name, 'Sam', 'the player sees the real name');
-  assert.equal(ownerView.turn.showName, false);
+  assert.equal(ownerView.turn.name, null, 'anonymous to everyone, the player too');
+  assert.equal(ownerView.turn.label, 'Anonymous 1');
+  assert.ok(!JSON.stringify(r.store.get('ptoy')).includes('Sam'), 'the name was never kept');
   assert.equal(ownerView.turn.connected, true);
 
   owner.sent = [];
@@ -334,8 +335,8 @@ test('room: someone waiting cannot steer, and a paused session passes nothing', 
   const a = await r.room.join('v1', null, false);
   const b = await r.room.join('v2', null, false);
   assert.ok(a.ok && b.ok);
-  await r.say(first, { t: 'claim', member: a.member.id });
-  await r.say(second, { t: 'claim', member: b.member.id });
+  await r.say(first, { t: 'claim', member: a.id });
+  await r.say(second, { t: 'claim', member: b.id });
   assert.equal(second.last('queue').you.position, 1);
 
   owner.sent = [];
@@ -357,7 +358,7 @@ test('room: skip and block from the player', async () => {
   const a = await r.room.join('troll', 'x', true);
   const b = await r.room.join('v2', 'y', true);
   assert.ok(a.ok && b.ok);
-  await r.say(page, { t: 'claim', member: a.member.id });
+  await r.say(page, { t: 'claim', member: a.id });
 
   await r.say(owner, { t: 'block', ref: owner.last('queue').turn.ref });
   assert.equal(page.last()?.t === 'blocked' || page.sent.some((f) => f.includes('"blocked"')), true);
@@ -375,7 +376,7 @@ test('room: the app going away holds things, and coming back carries on', async 
   const page = await r.visitor('v1');
   const a = await r.room.join('v1', null, false);
   assert.ok(a.ok);
-  await r.say(page, { t: 'claim', member: a.member.id });
+  await r.say(page, { t: 'claim', member: a.id });
 
   await r.close(owner);
   assert.equal(page.last('queue').hold, 'away');
@@ -423,16 +424,127 @@ test('room: a reload keeps your turn', async () => {
   let page = await r.visitor('v1');
   const a = await r.room.join('v1', null, false);
   assert.ok(a.ok);
-  await r.say(page, { t: 'claim', member: a.member.id });
+  await r.say(page, { t: 'claim', member: a.id });
   await r.close(page);
   assert.equal(owner.last('queue').turn.connected, false, 'the player\'s app stops the toy');
   r.tick(3 * SEC);
   page = await r.visitor('v1');
-  await r.say(page, { t: 'claim', member: a.member.id });
+  await r.say(page, { t: 'claim', member: a.id });
   assert.equal(page.last('queue').you.control, true);
   assert.equal(owner.last('queue').turn.connected, true);
 });
 
 test('socket tags', () => {
   assert.notEqual(PT_OWNER_TAG, PT_VISITOR_TAG);
+});
+
+// ---- Chat ------------------------------------------------------------------
+
+async function chatRoom(chatWho: string) {
+  const r = fakeRoom();
+  const owner = r.owner();
+  await r.say(owner, { t: 'config', live: true, settings: { turnSecs: 60, chatWho } });
+  return { r, owner };
+}
+
+const chats = (s: { sent: string[] }) =>
+  s.sent.map((f) => JSON.parse(f)).filter((m: any) => m.t === 'chat').map((m: any) => m.msg);
+
+test('chat: everyone on the page reads it; who may talk follows the setting', async () => {
+  const { r, owner } = await chatRoom('queue');
+  const watcher = await r.visitor('w');
+  const inLine = await r.visitor('q');
+  const q = await r.room.join('q', 'Quinn', true);
+  assert.ok(q.ok);
+  await r.say(inLine, { t: 'claim', member: q.id });
+  assert.equal(inLine.last('queue').you.canSay, true);
+  assert.equal(watcher.last('queue').you.canSay, false);
+
+  await r.say(inLine, { t: 'say', text: '  hello\nthere  ' });
+  assert.deepEqual(
+    chats(watcher).map((m: any) => [m.label, m.text, m.you]),
+    [['Quinn', 'hello there', false]],
+  );
+  assert.equal(chats(inLine)[0].you, true);
+  assert.equal(chats(owner)[0].ref, owner.last('queue').turn.ref);
+
+  // Watching only: nothing said.
+  const w = await r.room.join('w', null, false, true);
+  assert.ok(w.ok);
+  await r.say(watcher, { t: 'claim', member: w.id });
+  await r.say(watcher, { t: 'say', text: 'me too' });
+  assert.equal(watcher.last()?.t, 'chaterr');
+  assert.equal(chats(owner).length, 1);
+
+  // Open to everyone: now they can.
+  await r.say(owner, { t: 'config', settings: { chatWho: 'everyone' } });
+  assert.equal(watcher.last('queue').you.canSay, true);
+  await r.say(watcher, { t: 'say', text: 'me too' });
+  assert.equal(chats(owner)[1].label, 'Anonymous 1');
+
+  // Only the one in control.
+  const q2 = await r.room.join('q2', 'Second', true);
+  assert.ok(q2.ok);
+  const second = await r.visitor('q2');
+  await r.say(second, { t: 'claim', member: q2.id });
+  await r.say(owner, { t: 'config', settings: { chatWho: 'control' } });
+  assert.equal(inLine.last('queue').you.canSay, true);
+  assert.equal(second.last('queue').you.canSay, false);
+
+  await r.say(owner, { t: 'config', settings: { chatWho: 'off' } });
+  assert.equal(inLine.last('queue').you.canSay, false);
+});
+
+test('chat: a private reply reaches only that person; the player speaks to all otherwise', async () => {
+  const { r, owner } = await chatRoom('queue');
+  const a = await r.visitor('a');
+  const b = await r.visitor('b');
+  const ja = await r.room.join('a', 'Ann', true);
+  const jb = await r.room.join('b', null, false);
+  assert.ok(ja.ok && jb.ok);
+  await r.say(a, { t: 'claim', member: ja.id });
+  await r.say(b, { t: 'claim', member: jb.id });
+  const annRef = owner.last('queue').turn.ref;
+
+  await r.say(owner, { t: 'say', text: 'welcome all' });
+  await r.say(owner, { t: 'say', text: 'just for you', to: annRef });
+  assert.deepEqual(chats(a).map((m: any) => [m.from, m.text, m.private]), [
+    ['player', 'welcome all', false],
+    ['player', 'just for you', true],
+  ]);
+  assert.deepEqual(chats(b).map((m: any) => m.text), ['welcome all']);
+  assert.equal(chats(owner)[1].toLabel, 'Ann');
+
+  // Arriving later: the log, without other people's private replies.
+  const late = await r.visitor('late');
+  const log = late.sent.map((f) => JSON.parse(f)).find((m: any) => m.t === 'chatlog');
+  assert.deepEqual(log.msgs.map((m: any) => m.text), ['welcome all']);
+  const again = await r.visitor('a');
+  await r.say(again, { t: 'claim', member: ja.id });
+  const mine = again.sent.map((f) => JSON.parse(f)).filter((m: any) => m.t === 'chatlog').pop();
+  assert.deepEqual(mine.msgs.map((m: any) => m.text), ['welcome all', 'just for you']);
+});
+
+test('chat: too fast is refused; blocking takes what they said with them; the session end clears it', async () => {
+  const { r, owner } = await chatRoom('everyone');
+  const page = await r.visitor('t');
+  const j = await r.room.join('t', 'Troll', true, true);
+  assert.ok(j.ok);
+  await r.say(page, { t: 'claim', member: j.id });
+  await r.say(page, { t: 'say', text: 'one' });
+  await r.say(page, { t: 'say', text: 'two' });
+  assert.equal(page.last()?.t, 'chaterr');
+  assert.equal(chats(owner).length, 1);
+
+  const ref = chats(owner)[0].ref;
+  await r.say(owner, { t: 'block', ref });
+  assert.ok(owner.sent.some((f) => f.includes('"chatdel"')));
+  assert.deepEqual(await r.room.join('t', 'Troll', true, true), { ok: false, error: 'blocked' });
+
+  await r.say(owner, { t: 'say', text: 'bye all' });
+  await r.say(owner, { t: 'config', live: false });
+  await r.say(owner, { t: 'config', live: true });
+  const late = await r.visitor('n');
+  const log = late.sent.map((f) => JSON.parse(f)).find((m: any) => m.t === 'chatlog');
+  assert.deepEqual(log.msgs, [], 'nothing kept after the session');
 });

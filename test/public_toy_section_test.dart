@@ -73,7 +73,7 @@ void main() {
       't': 'queue',
       'live': true,
       'hold': null,
-      'turn': {'n': 1, 'ref': 'r1', 'name': 'Sam', 'showName': false, 'partner': false, 'connected': true, 'endsAt': now + 90000, 'idleAt': now + 60000},
+      'turn': {'n': 1, 'ref': 'r1', 'name': null, 'label': 'Anonymous 1', 'showName': false, 'partner': false, 'connected': true, 'endsAt': now + 90000, 'idleAt': now + 60000},
       'waiting': [
         {'ref': 'r2', 'name': 'Robin', 'showName': true, 'partner': false, 'connected': true},
         {'ref': 'r3', 'name': null, 'showName': false, 'partner': false, 'connected': false},
@@ -81,24 +81,69 @@ void main() {
     }));
     await tester.pump();
 
-    expect(find.text('Sam is in control'), findsOneWidget);
-    expect(find.text('Shown as Anonymous on your page.'), findsOneWidget);
+    expect(find.text('Anonymous 1 is in control'), findsOneWidget);
     expect(find.textContaining('left'), findsOneWidget);
     expect(find.text('Robin'), findsOneWidget);
     expect(find.text('Anonymous'), findsOneWidget);
     expect(find.text('Page closed'), findsOneWidget);
 
+    await tester.ensureVisible(find.byKey(const Key('public-toy-skip')));
     await tester.tap(find.byKey(const Key('public-toy-skip')));
     expect(chan.sent.where((m) => m['t'] == 'skip'), hasLength(1));
 
+    await tester.ensureVisible(find.byKey(const Key('public-toy-turn-120')));
     await tester.tap(find.byKey(const Key('public-toy-turn-120')));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     expect(host.turnSecs, 120);
     expect((chan.sent.lastWhere((m) => m['t'] == 'config')['settings'] as Map)['turnSecs'], 120);
 
+    await tester.ensureVisible(find.byKey(const Key('public-toy-end')));
     await tester.tap(find.byKey(const Key('public-toy-end')));
     await tester.pump();
     expect(host.live, false);
+    await tester.runAsync(host.stopService);
+  });
+
+  testWidgets('the chat: replying to everyone, privately to one, and blocking from a message', (tester) async {
+    final (host, chan) = await pump(tester);
+    await tester.tap(find.byKey(const Key('public-toy-live')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump();
+    host.handleFrame(jsonEncode({'t': 'queue', 'live': true, 'hold': null, 'turn': null, 'waiting': []}));
+    host.handleFrame(jsonEncode({
+      't': 'chat',
+      'msg': {'id': 1, 'at': 0, 'from': 'visitor', 'ref': 'r7', 'label': 'Anonymous 3', 'to': null, 'toLabel': null, 'text': 'hello?'},
+    }));
+    await tester.pump();
+    expect(find.byKey(const Key('public-chat')), findsOneWidget);
+    expect(host.chatPopup, isNull, reason: 'the chat is on screen');
+    expect(find.textContaining('hello?'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('public-chat-text')), 'hi everyone');
+    await tester.tap(find.byKey(const Key('public-chat-send')));
+    expect(chan.sent.lastWhere((m) => m['t'] == 'say'), {'t': 'say', 'text': 'hi everyone'});
+
+    await tester.tap(find.textContaining('hello?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('public-chat-reply')));
+    await tester.pumpAndSettle();
+    expect(find.text('Only to Anonymous 3'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('public-chat-text')), 'just you');
+    await tester.tap(find.byKey(const Key('public-chat-send')));
+    expect(chan.sent.lastWhere((m) => m['t'] == 'say'), {'t': 'say', 'text': 'just you', 'to': 'r7'});
+
+    await tester.tap(find.textContaining('hello?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('public-chat-block')));
+    await tester.pumpAndSettle();
+    expect(chan.sent.lastWhere((m) => m['t'] == 'block')['ref'], 'r7');
+    expect(find.text('Only to Anonymous 3'), findsNothing);
+
+    await tester.ensureVisible(find.byKey(const Key('public-toy-chat-off')));
+    await tester.tap(find.byKey(const Key('public-toy-chat-off')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump();
+    expect(find.byKey(const Key('public-chat')), findsNothing);
     await tester.runAsync(host.stopService);
   });
 }

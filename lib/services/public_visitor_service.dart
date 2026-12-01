@@ -338,11 +338,13 @@ class PublicVisitorService extends ChangeNotifier {
 
   /// Into the queue for a player's toy. Needs this app's one-time check:
   /// without it the answer is 'turnstile'.
-  Future<VisitorResponse> joinToyQueue(String publicId, {String? name, required bool showName}) => _call(
+  /// With [chatOnly], into the page's chat without queueing.
+  Future<VisitorResponse> joinToyQueue(String publicId, {String? name, required bool showName, bool chatOnly = false}) =>
+      _call(
         'POST',
         Uri.parse('$siteBase/p/$publicId/toy-join'),
         headers: _deviceHeaders,
-        body: {'name': name, 'showName': showName},
+        body: {'name': showName ? name : null, 'showName': showName, if (chatOnly) 'chatOnly': true},
       );
 
   /// Sends a chat message to a public profile owner.

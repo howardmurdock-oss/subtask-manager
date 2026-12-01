@@ -97,8 +97,6 @@ class PublicToySection extends StatelessWidget {
                     ),
                   ),
                 ]),
-                if (!turn.member.showName && turn.member.name != null)
-                  _hint(theme, 'Shown as Anonymous on your page.'),
                 Text(turnText(turn), key: const Key('public-toy-time')),
               ],
               const SizedBox(height: 6),
@@ -144,7 +142,6 @@ class PublicToySection extends StatelessWidget {
             title: Text(m.label),
             subtitle: Text([
               if (m.partner) 'Your partner',
-              if (!m.showName && m.name != null) 'Anonymous on your page',
               if (!m.connected) 'Page closed',
             ].join(' · ')),
             trailing: PopupMenuButton<String>(
@@ -157,6 +154,10 @@ class PublicToySection extends StatelessWidget {
           ),
       ] else
         _hint(theme, 'Nobody is waiting.'),
+      if (host.chatWho != PublicChatWho.off) ...[
+        const SizedBox(height: 8),
+        PublicChatPanel(host: host),
+      ],
     ];
   }
 
@@ -221,6 +222,28 @@ class PublicToySection extends StatelessWidget {
           divisions: 19,
           onChanged: (v) => host.setCap(v.round()),
         ),
+        const SizedBox(height: 4),
+        const Text('Who can talk in the chat'),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            for (final who in PublicChatWho.values)
+              ChoiceChip(
+                key: Key('public-toy-chat-${who.name}'),
+                label: Text(who.label),
+                selected: host.chatWho == who,
+                onSelected: (_) => host.setChatWho(who),
+              ),
+          ],
+        ),
+        _hint(
+          theme,
+          host.chatWho == PublicChatWho.off
+              ? 'No chat on your page.'
+              : 'Everyone on your page reads it. Cleared when the session ends.',
+        ),
         SwitchListTile(
           key: const Key('public-toy-override'),
           contentPadding: EdgeInsets.zero,
@@ -281,4 +304,173 @@ class PublicToySection extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 6),
         child: Text(text, style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withValues(alpha: 0.65))),
       );
+}
+
+/// The chat on your page, from your side: everyone's messages, a reply to
+/// all or to one person privately, and blocking from a message.
+class PublicChatPanel extends StatefulWidget {
+  const PublicChatPanel({super.key, required this.host});
+
+  final PublicToyHost host;
+
+  @override
+  State<PublicChatPanel> createState() => _PublicChatPanelState();
+}
+
+class _PublicChatPanelState extends State<PublicChatPanel> {
+  final _text = TextEditingController();
+
+  /// Replying privately to this person; everyone when null.
+  PublicChatLine? _replyTo;
+
+  PublicToyHost get host => widget.host;
+
+  @override
+  void initState() {
+    super.initState();
+    host.chatShown();
+  }
+
+  @override
+  void dispose() {
+    host.chatHidden();
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _send() {
+    final text = _text.text.trim();
+    if (text.isEmpty) return;
+    host.say(text, to: _replyTo?.ref);
+    _text.clear();
+  }
+
+  Future<void> _actions(PublicChatLine line) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            key: const Key('public-chat-reply'),
+            leading: const Icon(Icons.lock_outline_rounded),
+            title: Text('Reply privately to ${line.label ?? 'them'}'),
+            onTap: () => Navigator.pop(ctx, 'reply'),
+          ),
+          ListTile(
+            key: const Key('public-chat-block'),
+            leading: const Icon(Icons.block_rounded),
+            title: Text('Block ${line.label ?? 'them'} for this session'),
+            subtitle: const Text('Out of the queue and the chat, and what they said goes too.'),
+            onTap: () => Navigator.pop(ctx, 'block'),
+          ),
+        ]),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'reply') setState(() => _replyTo = line);
+    if (choice == 'block' && line.ref != null) {
+      host.blockRef(line.ref!);
+      if (_replyTo?.ref == line.ref) setState(() => _replyTo = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final chat = host.chat;
+    final muted = theme.colorScheme.onSurface.withValues(alpha: 0.65);
+    return Card(
+      key: const Key('public-chat'),
+      elevation: 0,
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              Icon(Icons.chat_bubble_outline_rounded, size: 18, color: theme.colorScheme.primary),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('Chat', style: TextStyle(fontWeight: FontWeight.bold))),
+              Text(host.chatWho.label, style: TextStyle(fontSize: 12, color: muted)),
+            ]),
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: chat.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Text('Nothing said yet.', textAlign: TextAlign.center, style: TextStyle(color: muted)),
+                    )
+                  : ListView(
+                      key: const Key('public-chat-log'),
+                      shrinkWrap: true,
+                      reverse: true,
+                      children: [for (final line in chat.reversed) _line(theme, line)],
+                    ),
+            ),
+            if (_replyTo != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: InputChip(
+                  key: const Key('public-chat-to'),
+                  avatar: const Icon(Icons.lock_outline_rounded, size: 16),
+                  label: Text('Only to ${_replyTo!.label ?? 'them'}'),
+                  onDeleted: () => setState(() => _replyTo = null),
+                ),
+              ),
+            Row(children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('public-chat-text'),
+                  controller: _text,
+                  maxLength: 300,
+                  textInputAction: TextInputAction.send,
+                  decoration: InputDecoration(
+                    hintText: _replyTo == null ? 'Say something to everyone' : 'Reply privately',
+                    counterText: '',
+                    isDense: true,
+                  ),
+                  onSubmitted: (_) => _send(),
+                ),
+              ),
+              IconButton(key: const Key('public-chat-send'), icon: const Icon(Icons.send_rounded), onPressed: _send),
+            ]),
+            Text('Tap a message to reply privately or block.', style: TextStyle(fontSize: 11, color: muted)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _line(ThemeData theme, PublicChatLine line) {
+    final who = line.fromPlayer ? 'You' : (line.label ?? 'Anonymous');
+    final private = line.to != null;
+    return InkWell(
+      onTap: line.fromPlayer || line.ref == null ? null : () => _actions(line),
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: private
+            ? BoxDecoration(color: theme.colorScheme.tertiary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8))
+            : null,
+        child: Text.rich(TextSpan(children: [
+          TextSpan(
+            text: '$who  ',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: line.fromPlayer ? theme.colorScheme.tertiary : theme.colorScheme.primary,
+            ),
+          ),
+          TextSpan(text: line.text),
+          if (private)
+            TextSpan(
+              text: '  only to ${line.toLabel ?? 'them'}',
+              style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withValues(alpha: 0.6)),
+            ),
+        ])),
+      ),
+    );
+  }
 }

@@ -48,19 +48,25 @@ class PublicQueueMember {
     required this.showName,
     required this.partner,
     required this.connected,
-  });
+    String? label,
+  }) : _label = label;
 
   final String ref;
+
+  /// Null for someone anonymous: nobody gets their name, you included.
   final String? name;
   final bool showName;
   final bool partner;
   final bool connected;
+  final String? _label;
 
-  String get label => name ?? 'Anonymous';
+  /// Their name, or "Anonymous 2" - the same for everyone who sees them.
+  String get label => _label ?? name ?? 'Anonymous';
 
   static PublicQueueMember fromJson(Map<String, dynamic> m) => PublicQueueMember(
         ref: m['ref'] as String? ?? '',
         name: m['name'] as String?,
+        label: m['label'] as String?,
         showName: m['showName'] == true,
         partner: m['partner'] == true,
         connected: m['connected'] != false,
@@ -84,6 +90,100 @@ class PublicTurn {
   final DateTime idleAt;
 }
 
+/// One line of the page's chat. The same shape for the player's app and a
+/// visitor's: the fields that don't apply are null or false.
+class PublicChatLine {
+  const PublicChatLine({
+    required this.id,
+    required this.at,
+    required this.fromPlayer,
+    required this.text,
+    this.ref,
+    this.label,
+    this.to,
+    this.toLabel,
+    this.you = false,
+    this.private = false,
+  });
+
+  final int id;
+  final DateTime at;
+  final bool fromPlayer;
+  final String text;
+
+  /// Who said it, for replying or blocking (the player's app only).
+  final String? ref;
+  final String? label;
+
+  /// A private reply: to whom (the player's app only).
+  final String? to;
+  final String? toLabel;
+
+  /// Said by this visitor (a visitor's view only).
+  final bool you;
+
+  /// Meant for this visitor alone (a visitor's view only).
+  final bool private;
+
+  static PublicChatLine? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final m = Map<String, dynamic>.from(raw);
+    final id = (m['id'] as num?)?.toInt();
+    final text = m['text'];
+    if (id == null || text is! String) return null;
+    return PublicChatLine(
+      id: id,
+      at: DateTime.fromMillisecondsSinceEpoch((m['at'] as num?)?.toInt() ?? 0),
+      fromPlayer: m['from'] == 'player',
+      text: text,
+      ref: m['ref'] as String?,
+      label: m['label'] as String?,
+      to: m['to'] as String?,
+      toLabel: m['toLabel'] as String?,
+      you: m['you'] == true,
+      private: m['private'] == true,
+    );
+  }
+}
+
+/// Keeps a chat list in step with the room's chat frames. True if it changed.
+bool applyChatFrame(List<PublicChatLine> chat, Map<String, dynamic> body) {
+  switch (body['t']) {
+    case 'chatlog':
+      chat
+        ..clear()
+        ..addAll(((body['msgs'] as List?) ?? const []).map(PublicChatLine.fromJson).whereType<PublicChatLine>());
+      return true;
+    case 'chat':
+      final line = PublicChatLine.fromJson(body['msg']);
+      if (line == null) return false;
+      chat.removeWhere((c) => c.id == line.id);
+      chat.add(line);
+      if (chat.length > 100) chat.removeRange(0, chat.length - 100);
+      return true;
+    case 'chatdel':
+      final ids = ((body['ids'] as List?) ?? const []).whereType<num>().map((n) => n.toInt()).toSet();
+      final before = chat.length;
+      chat.removeWhere((c) => ids.contains(c.id));
+      return chat.length != before;
+  }
+  return false;
+}
+
+/// Who may talk in the chat on your page.
+enum PublicChatWho {
+  off('Nobody'),
+  everyone('Anyone on the page'),
+  queue('People in the queue'),
+  control('Only the person in control');
+
+  const PublicChatWho(this.label);
+  final String label;
+
+  static PublicChatWho fromName(String? name) =>
+      PublicChatWho.values.firstWhere((w) => w.name == name, orElse: () => PublicChatWho.queue);
+}
+
 /// How long each person gets, to pick from.
 const List<int> publicTurnChoices = [60, 120, 300, 600];
 
@@ -105,6 +205,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
   static const String overrideKey = 'public_toy_partner_override_v1';
   static const String showToysKey = 'public_toy_show_toys_v1';
   static const String toysKey = 'public_toy_known_toys_v1';
+  static const String chatWhoKey = 'public_toy_chat_who_v1';
 
   final ToyPlayer _player;
   final ToyService _toyService;
@@ -127,7 +228,14 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
   int _cap = 20;
   bool _partnerOverride = false;
   bool _showToys = false;
+  PublicChatWho _chatWho = PublicChatWho.queue;
   final List<String> _toys = [];
+
+  // The session's chat: gone when it ends.
+  final List<PublicChatLine> _chat = [];
+  int _chatWatchers = 0;
+  PublicChatLine? _chatPopup;
+  Timer? _chatPopupTimer;
 
   // This run only: switching it on never outlives the app.
   bool _live = false;
@@ -154,6 +262,12 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
   bool get partnerOverride => _partnerOverride;
   bool get showToys => _showToys;
   List<String> get toys => List.unmodifiable(_toys);
+  PublicChatWho get chatWho => _chatWho;
+  List<PublicChatLine> get chat => List.unmodifiable(_chat);
+
+  /// A visitor's message that arrived while the chat wasn't on screen, shown
+  /// for a few seconds wherever you are in the app.
+  PublicChatLine? get chatPopup => _chatPopup;
   bool get hasProfile => (_context?.profileId ?? '').isNotEmpty;
   bool get connected => _room?.isConnected ?? false;
   PublicTurn? get turn => _turn;
@@ -174,6 +288,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
       _cap = (prefs.getInt(capKey) ?? 20).clamp(1, 20);
       _partnerOverride = prefs.getBool(overrideKey) ?? false;
       _showToys = prefs.getBool(showToysKey) ?? false;
+      _chatWho = PublicChatWho.fromName(prefs.getString(chatWhoKey));
       _toys
         ..clear()
         ..addAll(prefs.getStringList(toysKey) ?? const []);
@@ -204,6 +319,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
     if (!on) {
       _paused = false;
       _release(stopToy: true);
+      _endChat();
     }
     _reconsider();
     _sendConfig();
@@ -237,6 +353,46 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
     notifyListeners();
   }
 
+  Future<void> setChatWho(PublicChatWho who) async {
+    _chatWho = who;
+    await _save();
+    _sendConfig();
+    notifyListeners();
+  }
+
+  /// Says something on your page's chat: to everyone, or only to [to].
+  void say(String text, {String? to}) {
+    final clean = text.trim();
+    if (clean.isEmpty || !_live) return;
+    _send({'t': 'say', 'text': clean, if (to != null) 'to': to});
+  }
+
+  /// The chat is on screen: no pop-ups meanwhile. Pair with [chatHidden].
+  void chatShown() {
+    _chatWatchers++;
+    _dismissChatPopup();
+  }
+
+  void chatHidden() {
+    if (_chatWatchers > 0) _chatWatchers--;
+  }
+
+  void dismissChatPopup() => _dismissChatPopup();
+
+  void _dismissChatPopup() {
+    _chatPopupTimer?.cancel();
+    _chatPopupTimer = null;
+    if (_chatPopup == null) return;
+    _chatPopup = null;
+    notifyListeners();
+  }
+
+  void _endChat() {
+    _chat.clear();
+    _chatPopupTimer?.cancel();
+    _chatPopup = null;
+  }
+
   Future<void> setShowToys(bool show) async {
     _showToys = show;
     await _save();
@@ -260,9 +416,13 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
   }
 
   /// Out of the queue and kept out until the session ends.
-  void block(PublicQueueMember m) {
-    if (_turn?.member.ref == m.ref) _release(stopToy: true);
-    _send({'t': 'block', 'ref': m.ref});
+  void block(PublicQueueMember m) => blockRef(m.ref);
+
+  /// Blocks by ref - someone in the queue, or only in the chat. What they
+  /// said in the chat goes with them.
+  void blockRef(String ref) {
+    if (_turn?.member.ref == ref) _release(stopToy: true);
+    _send({'t': 'block', 'ref': ref});
   }
 
   /// Out of the queue, free to join again.
@@ -279,6 +439,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
       await prefs.setInt(capKey, _cap);
       await prefs.setBool(overrideKey, _partnerOverride);
       await prefs.setBool(showToysKey, _showToys);
+      await prefs.setString(chatWhoKey, _chatWho.name);
       await prefs.setStringList(toysKey, _toys);
     } catch (_) {}
   }
@@ -351,6 +512,8 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
     final t = _turn;
     final place = _waiting.indexWhere((m) => m.ref == ref);
     String? shown(PublicQueueMember m) => m.showName ? m.name : null;
+    // Never a name someone chose not to show, whatever the frame carried.
+    String label(PublicQueueMember m) => shown(m) ?? (m.name == null ? m.label : 'Anonymous');
     return {
       'override': _partnerOverride,
       'paused': _paused || _hold == 'owner',
@@ -358,12 +521,13 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
           ? null
           : {
               'name': shown(t.member),
+              'label': label(t.member),
               'you': t.member.ref == ref,
               'endsAt': t.endsAt.millisecondsSinceEpoch,
               'graceEndsAt': t.graceEndsAt?.millisecondsSinceEpoch,
             },
       'waiting': [
-        for (final m in _waiting) {'name': shown(m), 'you': m.ref == ref},
+        for (final m in _waiting) {'name': shown(m), 'label': label(m), 'you': m.ref == ref},
       ],
       'position': place >= 0 ? place + 1 : null,
       'yourTurn': t != null && t.member.ref == ref,
@@ -440,6 +604,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
     _turn = null;
     _waiting = const [];
     _roomLive = false;
+    _endChat();
     _release(stopToy: true);
     await room?.close();
   }
@@ -450,7 +615,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
       't': 'config',
       'live': _live,
       'paused': _paused,
-      'settings': {'turnSecs': _turnSecs, 'keepWhenIdle': _keepWhenIdle},
+      'settings': {'turnSecs': _turnSecs, 'keepWhenIdle': _keepWhenIdle, 'chatWho': _chatWho.name},
       'showToys': _showToys,
       'toys': _toys,
     });
@@ -512,6 +677,19 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
       case 'cmd':
         _onCommand(body);
         break;
+      case 'chat':
+      case 'chatlog':
+      case 'chatdel':
+        if (applyChatFrame(_chat, body)) {
+          final line = body['t'] == 'chat' ? PublicChatLine.fromJson(body['msg']) : null;
+          if (line != null && !line.fromPlayer && _chatWatchers == 0) {
+            _chatPopup = line;
+            _chatPopupTimer?.cancel();
+            _chatPopupTimer = Timer(const Duration(seconds: 8), _dismissChatPopup);
+          }
+          notifyListeners();
+        }
+        break;
     }
   }
 
@@ -537,6 +715,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
     if (!_roomLive && _live && _room?.isConnected == true && body['live'] == false && _sawLive) {
       _live = false;
       _paused = false;
+      _endChat();
     }
     if (_roomLive) _sawLive = true;
     if (!_roomLive) _sawLive = false;
@@ -616,6 +795,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
     _watchdog?.cancel();
     _clock?.cancel();
     _toyDebounce?.cancel();
+    _chatPopupTimer?.cancel();
     super.dispose();
   }
 }

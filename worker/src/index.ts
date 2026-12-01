@@ -248,8 +248,8 @@ export class TopicHub {
     if (request.method === 'POST' && url.pathname === '/ptoy-join') {
       const body = (await request.json().catch(() => ({}))) as any;
       if (typeof body.who !== 'string' || !body.who) return json({ error: 'bad-request' }, 400);
-      const r = await this.ptoy.join(body.who, cleanPtName(body.name), body.showName === true);
-      return r.ok ? json({ member: r.member.id }) : json({ error: r.error }, r.error === 'blocked' ? 403 : 409);
+      const r = await this.ptoy.join(body.who, cleanPtName(body.name), body.showName === true, body.chatOnly === true);
+      return r.ok ? json({ member: r.id }) : json({ error: r.error }, r.error === 'blocked' ? 403 : 409);
     }
 
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
@@ -1541,7 +1541,7 @@ async function handlePublicProfile(request: Request, env: Env, publicId: string,
     if (!visitor) return withCors(json({ error: 'turnstile' }, 403));
     return withCors(await publicToyStub(env, row.id).fetch('https://hub.internal/ptoy-join', {
       method: 'POST',
-      body: JSON.stringify({ who: visitor, name: body.name, showName: body.showName === true }),
+      body: JSON.stringify({ who: visitor, name: body.name, showName: body.showName === true, chatOnly: body.chatOnly === true }),
     }));
   }
 

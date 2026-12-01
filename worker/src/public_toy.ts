@@ -40,6 +40,17 @@ export const PT_TURN_MIN = 30;
 export const PT_TURN_MAX = 60 * 60;
 export const PT_NAME_MAX = 40;
 export const PT_TOYS_MAX = 10;
+/** Everyone who has joined this session, to chat or to queue. */
+export const PT_MAX_PEOPLE = 300;
+/** Chat kept for people arriving mid-session; none after it ends. */
+export const PT_CHAT_KEEP = 60;
+export const PT_CHAT_MAX = 300;
+/** Between one visitor's chat messages. */
+export const PT_CHAT_GAP_MS = 1000;
+
+/** Who may talk in the chat. */
+export type PtChatWho = 'off' | 'everyone' | 'queue' | 'control';
+export const PT_CHAT_WHO: PtChatWho[] = ['off', 'everyone', 'queue', 'control'];
 
 /** What a visitor's controls may send. */
 export const PT_COMMANDS = new Set(['level', 'pattern', 'strength', 'stop', 'metronome', 'metronomeUpdate']);
@@ -51,6 +62,37 @@ export function publicToyRoomName(profileId: string): string {
 export interface PtSettings {
   turnSecs: number;
   keepWhenIdle: boolean;
+  chatWho: PtChatWho;
+}
+
+/**
+ * Someone who has joined this session - to chat, to queue, or both. A queue
+ * member is a person, with the same secret id.
+ */
+export interface PtPerson {
+  id: string;
+  ref: string;
+  who: string;
+  /** Null when they chose to be anonymous: then nobody sees a name, the player included. */
+  name: string | null;
+  /** Their number among this session's anonymous people. */
+  anon: number | null;
+  partner: boolean;
+  lastSaid: number;
+}
+
+export interface PtChat {
+  id: number;
+  at: number;
+  from: 'player' | 'visitor';
+  /** The visitor who said it. */
+  ref: string | null;
+  name: string | null;
+  anon: number | null;
+  /** A private reply from the player: only this person sees it. */
+  to: string | null;
+  toLabel: string | null;
+  text: string;
 }
 
 export interface PtMember {
@@ -60,8 +102,10 @@ export interface PtMember {
   ref: string;
   /** Who they are, hashed (see visitorOf), for blocking. */
   who: string;
+  /** Null when anonymous. */
   name: string | null;
   showName: boolean;
+  anon?: number | null;
   joinedAt: number;
   partner: boolean;
   /** When their page closed, while they keep their place. */
@@ -98,12 +142,16 @@ export interface PtState {
   toy: Record<string, unknown> | null;
   /** Whether the player's app has ever set this up: no card otherwise. */
   known: boolean;
+  people: PtPerson[];
+  anonNo: number;
+  chat: PtChat[];
+  chatNo: number;
 }
 
 export function emptyState(): PtState {
   return {
     live: false,
-    settings: { turnSecs: 5 * 60, keepWhenIdle: true },
+    settings: { turnSecs: 5 * 60, keepWhenIdle: true, chatWho: 'queue' },
     waiting: [],
     turn: null,
     turnNo: 0,
@@ -114,6 +162,10 @@ export function emptyState(): PtState {
     toys: [],
     toy: null,
     known: false,
+    people: [],
+    anonNo: 0,
+    chat: [],
+    chatNo: 0,
   };
 }
 
@@ -122,6 +174,7 @@ export function cleanSettings(raw: any, fallback: PtSettings): PtSettings {
   return {
     turnSecs: Number.isFinite(secs) ? Math.round(Math.min(PT_TURN_MAX, Math.max(PT_TURN_MIN, secs))) : fallback.turnSecs,
     keepWhenIdle: typeof raw?.keepWhenIdle === 'boolean' ? raw.keepWhenIdle : fallback.keepWhenIdle,
+    chatWho: PT_CHAT_WHO.includes(raw?.chatWho) ? raw.chatWho : (fallback.chatWho ?? 'queue'),
   };
 }
 
@@ -142,6 +195,18 @@ export function cleanToys(raw: unknown): string[] {
   return out;
 }
 
+/** One line of chat: no control characters, no runs of spaces. */
+export function cleanChatText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const text = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, PT_CHAT_MAX).trim();
+  return text.length > 0 ? text : null;
+}
+
+/** How someone is shown, to everyone alike. */
+export function labelOf(x: { name: string | null; anon?: number | null }): string {
+  return x.name ?? (x.anon ? `Anonymous ${x.anon}` : 'Anonymous');
+}
+
 function randomId(bytes: number): string {
   const raw = crypto.getRandomValues(new Uint8Array(bytes));
   return btoa(String.fromCharCode(...raw)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -156,6 +221,30 @@ export type JoinResult =
   | { ok: true; member: PtMember }
   | { ok: false; error: 'offline' | 'blocked' | 'full' };
 
+export type PersonResult =
+  | { ok: true; person: PtPerson }
+  | { ok: false; error: 'offline' | 'blocked' | 'full' };
+
+/** Finds or adds someone to this session, shown as they now want to be. */
+export function personFor(
+  s: PtState,
+  who: string,
+  name: string | null,
+  opts: { partner?: boolean; ref?: string } = {},
+): PersonResult {
+  if (!s.live) return { ok: false, error: 'offline' };
+  if (s.blocked.includes(who)) return { ok: false, error: 'blocked' };
+  let p = s.people.find((x) => x.who === who);
+  if (!p) {
+    if (s.people.length >= PT_MAX_PEOPLE) return { ok: false, error: 'full' };
+    p = { id: randomId(18), ref: opts.ref ?? randomId(6), who, name: null, anon: null, partner: opts.partner === true, lastSaid: 0 };
+    s.people.push(p);
+  }
+  p.name = name;
+  if (name == null && p.anon == null) p.anon = ++s.anonNo;
+  return { ok: true, person: p };
+}
+
 /** Adds someone to the back of the queue - or finds them already in it. */
 export function join(
   s: PtState,
@@ -165,22 +254,26 @@ export function join(
   now: number,
   opts: { partner?: boolean; ref?: string } = {},
 ): JoinResult {
-  if (!s.live) return { ok: false, error: 'offline' };
-  if (s.blocked.includes(who)) return { ok: false, error: 'blocked' };
+  // Anonymous is anonymous to everyone: the name isn't kept at all.
+  const pr = personFor(s, who, showName ? name : null, opts);
+  if (!pr.ok) return pr;
+  const p = pr.person;
   const existing = s.turn?.member.who === who ? s.turn.member : s.waiting.find((m) => m.who === who);
   if (existing) {
-    existing.name = name;
-    existing.showName = showName;
+    existing.name = p.name;
+    existing.showName = p.name != null;
+    existing.anon = p.anon;
     existing.goneAt = null;
     return { ok: true, member: existing };
   }
   if (s.waiting.length >= PT_MAX_QUEUE) return { ok: false, error: 'full' };
   const member: PtMember = {
-    id: randomId(18),
-    ref: opts.ref ?? randomId(6),
+    id: p.id,
+    ref: p.ref,
     who,
-    name,
-    showName,
+    name: p.name,
+    showName: p.name != null,
+    anon: p.anon,
     joinedAt: now,
     partner: opts.partner === true,
     goneAt: null,
@@ -232,6 +325,82 @@ export function endSession(s: PtState): void {
   s.hold = null;
   s.blocked = [];
   s.ownerGoneAt = null;
+  s.people = [];
+  s.anonNo = 0;
+  s.chat = [];
+}
+
+/** Whether this person may say something in the chat right now. */
+export function canSay(s: PtState, p: PtPerson | null | undefined): boolean {
+  if (!p || p.partner || !s.live || s.blocked.includes(p.who)) return false;
+  switch (s.settings.chatWho) {
+    case 'everyone':
+      return true;
+    case 'queue':
+      return findMember(s, (m) => m.id === p.id) != null;
+    case 'control':
+      return s.turn?.member.id === p.id;
+    default:
+      return false;
+  }
+}
+
+/** Adds a line to the chat. Null when there's nothing to say, or it's too soon. */
+export function say(
+  s: PtState,
+  from: PtPerson | 'player',
+  text: unknown,
+  now: number,
+  to: PtPerson | null = null,
+): PtChat | null {
+  const clean = cleanChatText(text);
+  if (!clean) return null;
+  if (from !== 'player') {
+    if (now - from.lastSaid < PT_CHAT_GAP_MS) return null;
+    from.lastSaid = now;
+  }
+  const msg: PtChat = {
+    id: ++s.chatNo,
+    at: now,
+    from: from === 'player' ? 'player' : 'visitor',
+    ref: from === 'player' ? null : from.ref,
+    name: from === 'player' ? null : from.name,
+    anon: from === 'player' ? null : from.anon,
+    to: to ? to.ref : null,
+    toLabel: to ? labelOf(to) : null,
+    text: clean,
+  };
+  s.chat.push(msg);
+  if (s.chat.length > PT_CHAT_KEEP) s.chat.splice(0, s.chat.length - PT_CHAT_KEEP);
+  return msg;
+}
+
+/** A chat line as the player's app sees it. */
+export function chatForOwner(c: PtChat) {
+  return {
+    id: c.id,
+    at: c.at,
+    from: c.from,
+    ref: c.ref,
+    label: c.from === 'player' ? null : labelOf(c),
+    to: c.to,
+    toLabel: c.toLabel,
+    text: c.text,
+  };
+}
+
+/** A chat line as one visitor sees it: null when it was meant for someone else. */
+export function chatForVisitor(c: PtChat, youRef: string | null) {
+  if (c.to != null && c.to !== youRef) return null;
+  return {
+    id: c.id,
+    at: c.at,
+    from: c.from,
+    label: c.from === 'player' ? null : labelOf(c),
+    you: youRef != null && c.ref === youRef,
+    private: c.to != null,
+    text: c.text,
+  };
 }
 
 /** Hands the controls on to the next in line. */
@@ -341,6 +510,7 @@ export function ownerView(s: PtState, now: number, connected: (m: PtMember) => b
           n: t.n,
           ref: t.member.ref,
           name: t.member.name,
+          label: labelOf(t.member),
           showName: t.member.showName,
           partner: t.member.partner,
           connected: connected(t.member),
@@ -353,6 +523,7 @@ export function ownerView(s: PtState, now: number, connected: (m: PtMember) => b
     waiting: s.waiting.map((m) => ({
       ref: m.ref,
       name: m.name,
+      label: labelOf(m),
       showName: m.showName,
       partner: m.partner,
       joinedAt: m.joinedAt,
@@ -366,11 +537,16 @@ function shownName(m: PtMember): string | null {
   return m.showName ? m.name : null;
 }
 
+function personOf(s: PtState, id: string | null): PtPerson | null {
+  return id == null ? null : (s.people.find((p) => p.id === id) ?? null);
+}
+
 /** What the page shows a visitor: names only where people chose to show them. */
 export function publicView(s: PtState, now: number, you: string | null) {
   const t = s.turn;
   const mine = (m: PtMember) => you != null && m.id === you;
   const place = s.waiting.findIndex(mine);
+  const me = personOf(s, you);
   return {
     t: 'queue',
     live: s.live,
@@ -380,6 +556,7 @@ export function publicView(s: PtState, now: number, you: string | null) {
     turn: t
       ? {
           name: shownName(t.member),
+          label: labelOf({ name: shownName(t.member), anon: t.member.anon }),
           you: mine(t.member),
           startedAt: t.startedAt,
           endsAt: t.endsAt,
@@ -387,8 +564,11 @@ export function publicView(s: PtState, now: number, you: string | null) {
           idleAt: mine(t.member) ? t.lastInput + PT_IDLE_MS : null,
         }
       : null,
-    waiting: s.waiting.map((m) => ({ name: shownName(m), you: mine(m) })),
+    waiting: s.waiting.map((m) => ({ name: shownName(m), label: labelOf({ name: shownName(m), anon: m.anon }), you: mine(m) })),
     you: {
+      joined: me != null,
+      label: me ? labelOf(me) : null,
+      canSay: canSay(s, me),
       inQueue: place >= 0 || (t != null && mine(t.member)),
       position: place >= 0 ? place + 1 : null,
       control: t != null && mine(t.member),
@@ -456,6 +636,7 @@ export class PublicToyRoom {
     if (!this.state) {
       const stored = (await this.ctx.storage.get(STORAGE_KEY)) as PtState | undefined;
       this.state = stored ? { ...emptyState(), ...stored } : emptyState();
+      this.state.settings = cleanSettings(this.state.settings, emptyState().settings);
     }
     return this.state;
   }
@@ -498,6 +679,28 @@ export class PublicToyRoom {
     for (const ws of this.visitors(except)) send(ws, JSON.stringify(publicView(s, now, this.tagOf(ws).member)));
   }
 
+  private personOfTag(tag: VisitorTag): PtPerson | null {
+    return personOf(this.state!, tag.member);
+  }
+
+  /** A new line of chat, to everyone it's meant for. */
+  private broadcastChat(msg: PtChat): void {
+    const ownerFrame = JSON.stringify({ t: 'chat', msg: chatForOwner(msg) });
+    for (const ws of this.owners()) send(ws, ownerFrame);
+    for (const ws of this.visitors()) {
+      const view = chatForVisitor(msg, this.personOfTag(this.tagOf(ws))?.ref ?? null);
+      if (view) send(ws, JSON.stringify({ t: 'chat', msg: view }));
+    }
+  }
+
+  /** The chat so far, for someone arriving (or rejoining) mid-session. */
+  private sendChatLog(ws: WebSocket, owner: boolean): void {
+    const s = this.state!;
+    const ref = owner ? null : (this.personOfTag(this.tagOf(ws))?.ref ?? null);
+    const msgs = owner ? s.chat.map(chatForOwner) : s.chat.map((c) => chatForVisitor(c, ref)).filter((c) => c != null);
+    send(ws, JSON.stringify({ t: 'chatlog', msgs }));
+  }
+
   /** Moves the clocks on, then saves and tells everyone if anything changed. */
   private async settle(force: boolean, except?: WebSocket): Promise<void> {
     const s = await this.load();
@@ -516,13 +719,26 @@ export class PublicToyRoom {
     return profileToyStatus(this.state!, this.owners().length > 0);
   }
 
-  async join(who: string, name: string | null, showName: boolean): Promise<JoinResult> {
+  /** Into the queue - or, with chatOnly, just into the chat. Gives the secret id. */
+  async join(
+    who: string,
+    name: string | null,
+    showName: boolean,
+    chatOnly = false,
+  ): Promise<{ ok: true; id: string } | { ok: false; error: 'offline' | 'blocked' | 'full' }> {
     await this.settle(false);
     const s = this.state!;
     if (!s.live || this.owners().length === 0) return { ok: false, error: 'offline' };
+    if (chatOnly) {
+      const r = personFor(s, who, showName ? name : null);
+      if (!r.ok) return r;
+      await this.settle(true);
+      return { ok: true, id: r.person.id };
+    }
     const r = join(s, who, name, showName, this.clock());
-    if (r.ok) await this.settle(true);
-    return r;
+    if (!r.ok) return r;
+    await this.settle(true);
+    return { ok: true, id: r.member.id };
   }
 
   acceptOwner(): Response {
@@ -548,6 +764,7 @@ export class PublicToyRoom {
     pair[1].serializeAttachment({ who, member: null, w: 0, n: 0 } satisfies VisitorTag);
     await this.settle(false);
     send(pair[1], JSON.stringify(publicView(this.state!, this.clock(), null)));
+    if (this.state!.live) this.sendChatLog(pair[1], false);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -594,6 +811,18 @@ export class PublicToyRoom {
         s.ownerGoneAt = null;
         if (s.hold?.by === 'away') holdOff(s, now);
         await this.settle(true);
+        for (const ws of this.owners()) this.sendChatLog(ws, true);
+        return;
+      }
+      case 'say': {
+        // The player, to everyone - or privately to one person.
+        const to = typeof body.to === 'string' ? (s.people.find((p) => p.ref === body.to) ?? null) : null;
+        if (typeof body.to === 'string' && !to) return;
+        if (!s.live) return;
+        const msg = say(s, 'player', body.text, now, to);
+        if (!msg) return;
+        await this.save();
+        this.broadcastChat(msg);
         return;
       }
       case 'config': {
@@ -638,10 +867,15 @@ export class PublicToyRoom {
         await this.settle(true);
         return;
       case 'block': {
-        const m = typeof body.ref === 'string' ? findMember(s, (x) => x.ref === body.ref) : null;
+        // Out of the queue and the chat, with what they said, for the session.
+        const ref = typeof body.ref === 'string' ? body.ref : null;
+        const m = ref ? (findMember(s, (x) => x.ref === ref) ?? s.people.find((x) => x.ref === ref) ?? null) : null;
         if (m) {
           if (!m.partner && !s.blocked.includes(m.who)) s.blocked.push(m.who);
           remove(s, (x) => x.ref === m.ref);
+          s.people = s.people.filter((x) => x.ref !== m.ref);
+          const gone = s.chat.filter((c) => c.ref === m.ref).map((c) => c.id);
+          s.chat = s.chat.filter((c) => c.ref !== m.ref);
           for (const ws of this.visitors()) {
             const tag = this.tagOf(ws);
             if (tag.member === m.id || tag.who === m.who) {
@@ -649,6 +883,10 @@ export class PublicToyRoom {
               tag.member = null;
               ws.serializeAttachment(tag);
             }
+          }
+          if (gone.length > 0) {
+            const frame = JSON.stringify({ t: 'chatdel', ids: gone });
+            for (const ws of [...this.owners(), ...this.visitors()]) send(ws, frame);
           }
         }
         await this.settle(true);
@@ -686,19 +924,38 @@ export class PublicToyRoom {
     switch (body.t) {
       case 'claim': {
         // A joined visitor's page, after joining or reloading.
-        const m = typeof body.member === 'string' ? findMember(s, (x) => x.id === body.member && !x.partner) : null;
-        tag.member = m ? m.id : null;
+        const p = typeof body.member === 'string' ? s.people.find((x) => x.id === body.member && !x.partner) : null;
+        tag.member = p ? p.id : null;
         ws.serializeAttachment(tag);
+        const m = p ? findMember(s, (x) => x.id === p.id) : null;
         if (m) m.goneAt = null;
         await this.settle(true);
-        if (!m) send(ws, JSON.stringify(publicView(s, now, null)));
+        if (!p) send(ws, JSON.stringify(publicView(s, now, null)));
+        // So a page holding an id from an earlier session knows to forget it.
+        send(ws, JSON.stringify({ t: 'claimed', ok: p != null }));
+        // Private replies to them, if any.
+        if (p) this.sendChatLog(ws, false);
         return;
       }
       case 'leave': {
+        // Out of the queue; still in the chat, where that's open to everyone.
         if (tag.member) remove(s, (x) => x.id === tag.member);
-        tag.member = null;
-        ws.serializeAttachment(tag);
         await this.settle(true);
+        return;
+      }
+      case 'say': {
+        const p = this.personOfTag(tag);
+        if (!canSay(s, p)) {
+          send(ws, JSON.stringify({ t: 'chaterr', error: 'not-allowed' }));
+          return;
+        }
+        const msg = say(s, p!, body.text, now);
+        if (!msg) {
+          if (cleanChatText(body.text)) send(ws, JSON.stringify({ t: 'chaterr', error: 'slow-down' }));
+          return;
+        }
+        await this.save();
+        this.broadcastChat(msg);
         return;
       }
       case 'hb':

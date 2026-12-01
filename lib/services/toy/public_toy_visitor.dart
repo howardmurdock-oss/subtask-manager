@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../../models/cadence_config.dart';
 import '../public_visitor_service.dart';
 import '../worker_socket_service.dart' show HubConnector;
+import 'public_toy_host.dart' show PublicChatLine, PublicChatWho, applyChatFrame;
 import 'toy_patterns.dart';
 import 'toy_remote.dart';
 
@@ -35,6 +36,8 @@ class PublicToyVisitor extends ChangeNotifier {
   String? _member;
   bool _blocked = false;
   bool _connected = false;
+  final List<PublicChatLine> _chat = [];
+  String? _chatError;
 
   bool get connected => _connected;
   bool get blocked => _blocked;
@@ -50,6 +53,20 @@ class PublicToyVisitor extends ChangeNotifier {
           if (m is Map) Map<String, dynamic>.from(m),
       ];
   Map<String, dynamic>? get toy => _toy;
+
+  /// In this session: queueing, chatting, or both.
+  bool get joined => you['joined'] == true;
+  bool get canSay => you['canSay'] == true;
+
+  /// How this app shows in the queue and chat: a name, or "Anonymous 3".
+  String? get youLabel => you['label'] as String?;
+  PublicChatWho get chatWho {
+    final settings = _queue?['settings'];
+    return settings is Map ? PublicChatWho.fromName(settings['chatWho'] as String?) : PublicChatWho.off;
+  }
+
+  List<PublicChatLine> get chat => List.unmodifiable(_chat);
+  String? get chatError => _chatError;
   int get cap => (_toy?['cap'] as num?)?.toInt() ?? 20;
 
   static Uri urlFor(String publicId) =>
@@ -89,6 +106,7 @@ class PublicToyVisitor extends ChangeNotifier {
       case 'queue':
         final had = control;
         _queue = m;
+        if (!live) _chat.clear();
         if (m['toy'] is Map) _toy = Map<String, dynamic>.from(m['toy'] as Map);
         if (control && !had) {
           _heartbeat?.cancel();
@@ -105,22 +123,39 @@ class PublicToyVisitor extends ChangeNotifier {
         _blocked = true;
         _member = null;
         break;
+      case 'claimed':
+        // From an earlier session: the room has forgotten it.
+        if (m['ok'] != true) _member = null;
+        break;
+      case 'chat':
+      case 'chatlog':
+      case 'chatdel':
+        applyChatFrame(_chat, m);
+        break;
+      case 'chaterr':
+        _chatError = m['error'] == 'slow-down' ? 'A little slower.' : "You can't chat right now.";
+        break;
     }
     _notify();
   }
 
   /// Into the queue. Null when it worked, else why not.
-  Future<String?> join({String? name, required bool showName}) async {
-    final r = await visitorService.joinToyQueue(publicId, name: name, showName: showName);
+  Future<String?> join({String? name, required bool showName, bool chatOnly = false}) async {
+    final r = await visitorService.joinToyQueue(publicId, name: name, showName: showName, chatOnly: chatOnly);
     if (!r.ok) return r.error ?? 'offline';
     _member = r.body['member'] as String?;
     _send({'t': 'claim', 'member': _member});
     return null;
   }
 
-  void leave() {
-    _send({'t': 'leave'});
-    _member = null;
+  /// Out of the queue - still in the chat, where that's open to everyone.
+  void leave() => _send({'t': 'leave'});
+
+  void say(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    _chatError = null;
+    _send({'t': 'say', 'text': clean});
   }
 
   void _send(Map<String, dynamic> body) => _room?.send(jsonEncode(body));
