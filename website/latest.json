@@ -1,32 +1,32 @@
 {
-    "version":  "1.2.2",
-    "build":  87,
-    "released":  "2026-11-18",
-    "notesUrl":  "https://github.com/howardmurdock-oss/subtask-manager/releases/tag/v1.2.2",
+    "version":  "1.3.0",
+    "build":  88,
+    "released":  "2026-12-01",
+    "notesUrl":  "https://github.com/howardmurdock-oss/subtask-manager/releases/tag/v1.3.0",
     "downloads":  {
                       "linux":  {
                                     "url":  "https://github.com/howardmurdock-oss/subtask-manager/releases/latest/download/SubTaskManager-Linux-x64.tar.gz",
                                     "name":  "SubTaskManager-Linux-x64.tar.gz",
-                                    "sha256":  "9025abf3e025643d462cbfe2caeee5b7d978f95937201133227b9b7cc8c71421",
-                                    "size":  22766661
+                                    "sha256":  "b05413735b237b802b33cbe255117e9300641531e63a0d343dc260a9b911f92a",
+                                    "size":  22839282
+                                },
+                      "macos":  {
+                                    "url":  "https://github.com/howardmurdock-oss/subtask-manager/releases/latest/download/SubTaskManager-macOS.dmg",
+                                    "name":  "SubTaskManager-macOS.dmg",
+                                    "sha256":  "aaddb14e6c75c9a1cf94e1136165a839e9b04590ad680dbefbcd07966ec61b3b",
+                                    "size":  45050711
                                 },
                       "android":  {
                                       "url":  "https://github.com/howardmurdock-oss/subtask-manager/releases/latest/download/subTaskManager-Android-Release.apk",
                                       "name":  "subTaskManager-Android-Release.apk",
-                                      "sha256":  "8d68ad7e21554ab669541cd3b5da21a2b0cea0a5278bcde6b627cd8f94feed5e",
-                                      "size":  68224925
+                                      "sha256":  "48ea546be39f59a79f27d186155eaa2d23929e363d7d6af8e82f4438df99694d",
+                                      "size":  68568989
                                   },
                       "windows":  {
                                       "url":  "https://github.com/howardmurdock-oss/subtask-manager/releases/latest/download/subTaskManager-Windows-Release.zip",
                                       "name":  "subTaskManager-Windows-Release.zip",
-                                      "sha256":  "6aa961ac8503420c632f7a6751088b07e8d4ba276f44deb84f3ba604bc58735e",
-                                      "size":  25134888
-                                  },
-                      "macos":  {
-                                    "url":  "https://github.com/howardmurdock-oss/subtask-manager/releases/latest/download/SubTaskManager-macOS.dmg",
-                                    "name":  "SubTaskManager-macOS.dmg",
-                                    "sha256":  "ed1c8b4f60cc7dd8eab9ef7ddd762b10f6589355c1939182d65faec8c3757aa8",
-                                    "size":  44921924
-                                }
+                                      "sha256":  "009bbd3893ee5583c0945cb650476ed3c26908741fa2e0697ce0c88415b94e60",
+                                      "size":  25200430
+                                  }
                   }
 }
