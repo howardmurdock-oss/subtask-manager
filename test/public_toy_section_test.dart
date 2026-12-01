@@ -196,4 +196,37 @@ void main() {
     expect(host.live, false);
     await tester.runAsync(host.stopService);
   });
+
+  testWidgets('in the lobby the steering banner stands aside, so it never covers the chat box', (tester) async {
+    final (host, _) = await setUpHost(tester);
+    final toy = ToyService.instance;
+    toy.debugSetConnected(const ConnectedToyInfo(id: 'x', name: 'Lush 3', batteryLevel: 80));
+    addTearDown(() => toy.debugSetConnected(null));
+    final remote = ToyRemoteHost(player: ToyPlayer(output: _Out()));
+    await tester.runAsync(() => host.setEnabled(true));
+    await tester.runAsync(() => host.setLive(true));
+    final nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: nav,
+      builder: (context, child) => ToyRemoteBanner(host: remote, publicHost: host, child: child!),
+      home: const Scaffold(body: Text('home')),
+    ));
+    someoneInControl(host);
+    host.handleFrame(jsonEncode({'t': 'cmd', 'n': 1, 'cmd': {'t': 'level', 'v': 5}}));
+    await tester.pump();
+    expect(host.steering, true);
+    expect(find.byKey(const Key('toy-remote-banner')), findsOneWidget, reason: 'elsewhere in the app it shows');
+
+    nav.currentState!.push(PublicToyLobbyView.route(host: host));
+    await tester.pumpAndSettle();
+    expect(host.lobbyOpen, true);
+    expect(find.byKey(const Key('toy-remote-banner')), findsNothing);
+    expect(find.byKey(const Key('public-toy-skip')), findsOneWidget, reason: 'Skip is right there in the lobby');
+
+    nav.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(host.lobbyOpen, false);
+    expect(find.byKey(const Key('toy-remote-banner')), findsOneWidget);
+    await tester.runAsync(host.stopService);
+  });
 }

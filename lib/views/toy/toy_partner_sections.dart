@@ -463,7 +463,9 @@ class ToyRemoteBanner extends StatelessWidget {
           listenable: Listenable.merge([host, pub]),
           builder: (context, _) {
             final c = host.controller;
-            final visitor = c == null && pub.steering ? pub.turn?.member : null;
+            // In the lobby the session card already says who's steering, with
+            // Skip; the banner would only cover the chat box.
+            final visitor = c == null && pub.steering && !pub.lobbyOpen ? pub.turn?.member : null;
             if (c == null && visitor == null) return const SizedBox.shrink();
             final who = c != null ? c.displayName : '${visitor!.label} (from your page)';
             final theme = Theme.of(context);

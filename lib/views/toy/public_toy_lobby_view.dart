@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../services/toy/public_toy_host.dart';
+import '../../services/toy/toy_remote.dart';
 import 'public_toy_section.dart';
 
 /// The lobby while you're live on your page: who has your toy and for how
 /// long, the people waiting, and the chat, with the chat taking the room.
-class PublicToyLobbyView extends StatelessWidget {
-  const PublicToyLobbyView({super.key, this.host});
+class PublicToyLobbyView extends StatefulWidget {
+  const PublicToyLobbyView({super.key, this.host, this.partners});
 
   final PublicToyHost? host;
+  final ToyRemoteHost? partners;
 
   static Route<void> route({PublicToyHost? host}) =>
       MaterialPageRoute(builder: (_) => PublicToyLobbyView(host: host));
@@ -17,13 +21,37 @@ class PublicToyLobbyView extends StatelessWidget {
       Navigator.of(context).push(route(host: host));
 
   @override
+  State<PublicToyLobbyView> createState() => _PublicToyLobbyViewState();
+}
+
+class _PublicToyLobbyViewState extends State<PublicToyLobbyView> {
+  late final PublicToyHost host = widget.host ?? PublicToyHost.instance;
+  late final ToyRemoteHost partners = widget.partners ?? ToyRemoteHost.instance;
+
+  /// Room left at the bottom for the banner a partner's control brings up,
+  /// so it never sits over the chat box.
+  static const double _bannerRoom = 88;
+
+  @override
+  void initState() {
+    super.initState();
+    // Told outside the build, since the banner rebuilds on hearing it.
+    scheduleMicrotask(host.lobbyShown);
+  }
+
+  @override
+  void dispose() {
+    scheduleMicrotask(host.lobbyHidden);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final host = this.host ?? PublicToyHost.instance;
     return Scaffold(
       appBar: AppBar(title: const Text('Live on your page')),
       body: SafeArea(
         child: ListenableBuilder(
-          listenable: host,
+          listenable: Listenable.merge([host, partners]),
           builder: (context, _) {
             final theme = Theme.of(context);
             if (!host.live) {
@@ -52,7 +80,7 @@ class PublicToyLobbyView extends StatelessWidget {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 640),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                  padding: EdgeInsets.fromLTRB(12, 8, 12, partners.controller != null ? _bannerRoom : 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [

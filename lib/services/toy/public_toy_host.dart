@@ -394,6 +394,21 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
 
   void dismissChatPopup() => _dismissChatPopup();
 
+  int _lobbyViewers = 0;
+
+  /// The lobby is on screen: it shows who's steering, so the banner needn't.
+  bool get lobbyOpen => _lobbyViewers > 0;
+
+  void lobbyShown() {
+    _lobbyViewers++;
+    notifyListeners();
+  }
+
+  void lobbyHidden() {
+    if (_lobbyViewers > 0) _lobbyViewers--;
+    notifyListeners();
+  }
+
   void _dismissChatPopup() {
     _chatPopupTimer?.cancel();
     _chatPopupTimer = null;
