@@ -206,6 +206,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
   static const String showToysKey = 'public_toy_show_toys_v1';
   static const String toysKey = 'public_toy_known_toys_v1';
   static const String chatWhoKey = 'public_toy_chat_who_v1';
+  static const String enabledKey = 'public_toy_enabled_v1';
 
   final ToyPlayer _player;
   final ToyService _toyService;
@@ -223,6 +224,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
   Timer? _clock;
 
   // Settings, kept between runs.
+  bool _enabled = false;
   int _turnSecs = 300;
   bool _keepWhenIdle = true;
   int _cap = 20;
@@ -254,6 +256,9 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
   /// A partner of yours has taken over from the public, by your leave.
   String? _partnerHolding;
 
+  /// Allowed in the toy settings: the main screen's toy card then has a
+  /// "Go live" switch.
+  bool get enabled => _enabled;
   bool get live => _live;
   bool get paused => _paused;
   int get turnSecs => _turnSecs;
@@ -283,6 +288,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
     _started = true;
     try {
       final prefs = await SharedPreferences.getInstance();
+      _enabled = prefs.getBool(enabledKey) ?? false;
       _turnSecs = (prefs.getInt(turnKey) ?? 300).clamp(30, 3600);
       _keepWhenIdle = prefs.getBool(keepKey) ?? true;
       _cap = (prefs.getInt(capKey) ?? 20).clamp(1, 20);
@@ -314,7 +320,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
 
   /// Opens your toy to your page's visitors, or closes it.
   Future<void> setLive(bool on) async {
-    if (on && !hasProfile) return;
+    if (on && (!hasProfile || !_enabled)) return;
     _live = on;
     if (!on) {
       _paused = false;
@@ -323,6 +329,15 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
     }
     _reconsider();
     _sendConfig();
+    notifyListeners();
+  }
+
+  /// Allows (or stops allowing) control from your page. Turning it off ends
+  /// a live session.
+  Future<void> setEnabled(bool on) async {
+    _enabled = on;
+    await _save();
+    if (!on && _live) await setLive(false);
     notifyListeners();
   }
 
@@ -434,6 +449,7 @@ class PublicToyHost extends ChangeNotifier implements ToyPublicGate {
   Future<void> _save() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(enabledKey, _enabled);
       await prefs.setInt(turnKey, _turnSecs);
       await prefs.setBool(keepKey, _keepWhenIdle);
       await prefs.setInt(capKey, _cap);

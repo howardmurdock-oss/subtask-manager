@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../services/toy/toy_models.dart';
 import '../../services/toy/toy_service.dart';
 import 'toy_control_view.dart';
+import 'public_toy_lobby_view.dart';
 import 'public_toy_section.dart';
 import 'toy_partner_sections.dart';
 
@@ -157,7 +158,7 @@ class _ToyManagerSheetState extends State<ToyManagerSheet> {
                   const SizedBox(height: 16),
 
                   // Visitors to your public page, taking turns
-                  const PublicToySection(),
+                  PublicToySection(onOpenLobby: (context) => PublicToyLobbyView.open(context)),
                   const SizedBox(height: 16),
 
                   // Cadence & Metronome Sync Settings

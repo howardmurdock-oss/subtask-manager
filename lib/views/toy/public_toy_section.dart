@@ -12,12 +12,30 @@ String publicTurnClock(Duration d) {
 
 String publicTurnLength(int secs) => secs % 60 == 0 ? '${secs ~/ 60} min' : '${secs}s';
 
+/// One line on how a live session stands, for the main screen's toy card.
+String publicLiveSummary(PublicToyHost host) {
+  if (!host.connected) return 'Live on your page · connecting…';
+  final parts = <String>['Live on your page'];
+  if (host.hold == 'owner') {
+    parts.add('paused');
+  } else if (host.turn != null) {
+    parts.add('${host.turn!.member.label} is in control');
+  } else {
+    parts.add('nobody in control');
+  }
+  if (host.waiting.isNotEmpty) parts.add('${host.waiting.length} waiting');
+  return parts.join(' · ');
+}
+
 /// Toy control from your public page: switching it on, the queue, and how
 /// turns work. Lives in the toy sheet, under partner control.
 class PublicToySection extends StatelessWidget {
-  const PublicToySection({super.key, this.host});
+  const PublicToySection({super.key, this.host, this.onOpenLobby});
 
   final PublicToyHost? host;
+
+  /// Opens the live lobby (supplied by whoever can navigate to it).
+  final void Function(BuildContext context)? onOpenLobby;
 
   @override
   Widget build(BuildContext context) {
@@ -34,146 +52,38 @@ class PublicToySection extends StatelessWidget {
               _hint(theme, 'Make your public page first (Chastity Timer, then Your page). Visitors to it can then take turns controlling your toy.')
             else ...[
               SwitchListTile(
-                key: const Key('public-toy-live'),
+                key: const Key('public-toy-enabled'),
                 contentPadding: EdgeInsets.zero,
-                title: const Text("Let visitors to your page control your toy"),
-                subtitle: const Text('They queue up and take turns. Turns itself off when you close the app.'),
-                value: host.live,
-                onChanged: host.setLive,
+                title: const Text('Allow control from your public page'),
+                subtitle: const Text(
+                    'Adds a "Go live" switch to your toy card on the main screen. Visitors queue up and take turns; going live ends when you close the app.'),
+                value: host.enabled,
+                onChanged: host.setEnabled,
               ),
-              if (host.live) ..._liveParts(context, theme, host),
-              const SizedBox(height: 8),
-              _settings(context, theme, host),
+              if (host.live)
+                Card(
+                  key: const Key('public-toy-live-now'),
+                  color: theme.colorScheme.primary.withValues(alpha: 0.10),
+                  child: ListTile(
+                    leading: const Icon(Icons.sensors_rounded),
+                    title: const Text("You're live"),
+                    subtitle: Text(publicLiveSummary(host)),
+                    trailing: FilledButton(
+                      key: const Key('public-toy-open-lobby'),
+                      onPressed: () => onOpenLobby?.call(context),
+                      child: const Text('Chat'),
+                    ),
+                  ),
+                ),
+              if (host.enabled) ...[
+                const SizedBox(height: 8),
+                _settings(context, theme, host),
+              ],
             ],
           ],
         );
       },
     );
-  }
-
-  List<Widget> _liveParts(BuildContext context, ThemeData theme, PublicToyHost host) {
-    final turn = host.turn;
-    final now = DateTime.now();
-    String? holdText = switch (host.hold) {
-      'owner' => 'Paused. The turn clock has stopped.',
-      'partner' => 'A partner of yours has taken over. The turn clock has stopped.',
-      'away' => 'Reconnecting…',
-      _ => null,
-    };
-    if (!host.connected) holdText = 'Connecting…';
-
-    String turnText(PublicTurn t) {
-      final grace = t.graceEndsAt;
-      if (grace != null) return 'Someone is waiting: hands over in ${publicTurnClock(grace.difference(now))}';
-      final left = t.endsAt.difference(now);
-      if (left.isNegative) return host.waiting.isEmpty ? 'Turn over; keeps control until someone joins' : 'Turn over';
-      return '${publicTurnClock(left)} left';
-    }
-
-    return [
-      Card(
-        key: const Key('public-toy-turn'),
-        color: theme.colorScheme.primary.withValues(alpha: 0.10),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (holdText != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text(holdText, style: TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600)),
-                ),
-              if (turn == null)
-                const Text('Nobody in control. The first person to join the queue gets the controls.')
-              else ...[
-                Row(children: [
-                  const Icon(Icons.sensors_rounded, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${turn.member.label} is in control${turn.member.partner ? ' (your partner)' : ''}',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ]),
-                Text(turnText(turn), key: const Key('public-toy-time')),
-              ],
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                alignment: WrapAlignment.end,
-                children: [
-                  if (turn != null)
-                    OutlinedButton(key: const Key('public-toy-skip'), onPressed: host.skip, child: const Text('Skip')),
-                  if (turn != null)
-                    OutlinedButton(
-                      key: const Key('public-toy-block'),
-                      onPressed: () => _confirmBlock(context, host, turn.member),
-                      child: const Text('Block'),
-                    ),
-                  OutlinedButton(
-                    key: const Key('public-toy-pause'),
-                    onPressed: () => host.setPaused(!host.paused),
-                    child: Text(host.paused ? 'Resume' : 'Pause'),
-                  ),
-                  FilledButton(
-                    key: const Key('public-toy-end'),
-                    style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
-                    onPressed: () => host.setLive(false),
-                    child: const Text('End session'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-      if (host.waiting.isNotEmpty) ...[
-        const SizedBox(height: 6),
-        Text('Waiting (${host.waiting.length})', style: const TextStyle(fontWeight: FontWeight.w600)),
-        for (final (i, m) in host.waiting.indexed)
-          ListTile(
-            key: Key('public-toy-waiting-$i'),
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: CircleAvatar(radius: 12, child: Text('${i + 1}', style: const TextStyle(fontSize: 11))),
-            title: Text(m.label),
-            subtitle: Text([
-              if (m.partner) 'Your partner',
-              if (!m.connected) 'Page closed',
-            ].join(' · ')),
-            trailing: PopupMenuButton<String>(
-              onSelected: (v) => v == 'block' ? _confirmBlock(context, host, m) : host.removeFromQueue(m),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'remove', child: Text('Take out of the queue')),
-                PopupMenuItem(value: 'block', child: Text('Block for this session')),
-              ],
-            ),
-          ),
-      ] else
-        _hint(theme, 'Nobody is waiting.'),
-      if (host.chatWho != PublicChatWho.off) ...[
-        const SizedBox(height: 8),
-        PublicChatPanel(host: host),
-      ],
-    ];
-  }
-
-  Future<void> _confirmBlock(BuildContext context, PublicToyHost host, PublicQueueMember m) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Block ${m.label}?'),
-        content: const Text('They leave the queue and cannot join again until this session ends.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Block')),
-        ],
-      ),
-    );
-    if (ok == true) host.block(m);
   }
 
   Widget _settings(BuildContext context, ThemeData theme, PublicToyHost host) {
@@ -309,9 +219,12 @@ class PublicToySection extends StatelessWidget {
 /// The chat on your page, from your side: everyone's messages, a reply to
 /// all or to one person privately, and blocking from a message.
 class PublicChatPanel extends StatefulWidget {
-  const PublicChatPanel({super.key, required this.host});
+  const PublicChatPanel({super.key, required this.host, this.fill = false});
 
   final PublicToyHost host;
+
+  /// Takes all the height it's given (the lobby), rather than a short box.
+  final bool fill;
 
   @override
   State<PublicChatPanel> createState() => _PublicChatPanelState();
@@ -386,6 +299,7 @@ class _PublicChatPanelState extends State<PublicChatPanel> {
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
+          mainAxisSize: widget.fill ? MainAxisSize.max : MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(children: [
@@ -395,9 +309,8 @@ class _PublicChatPanelState extends State<PublicChatPanel> {
               Text(host.chatWho.label, style: TextStyle(fontSize: 12, color: muted)),
             ]),
             const SizedBox(height: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 240),
-              child: chat.isEmpty
+            _logBox(
+              chat.isEmpty
                   ? Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Text('Nothing said yet.', textAlign: TextAlign.center, style: TextStyle(color: muted)),
@@ -443,6 +356,10 @@ class _PublicChatPanelState extends State<PublicChatPanel> {
     );
   }
 
+  Widget _logBox(Widget child) => widget.fill
+      ? Expanded(child: Align(alignment: Alignment.bottomCenter, child: child))
+      : ConstrainedBox(constraints: const BoxConstraints(maxHeight: 240), child: child);
+
   Widget _line(ThemeData theme, PublicChatLine line) {
     final who = line.fromPlayer ? 'You' : (line.label ?? 'Anonymous');
     final private = line.to != null;
@@ -473,4 +390,148 @@ class _PublicChatPanelState extends State<PublicChatPanel> {
       ),
     );
   }
+}
+
+/// A live session from your side: who has the controls and for how long,
+/// Skip, Block, Pause and End, and who is waiting.
+class PublicLiveSession extends StatelessWidget {
+  const PublicLiveSession({super.key, required this.host});
+
+  final PublicToyHost host;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: host,
+        builder: (context, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: _liveParts(context, Theme.of(context), host),
+        ),
+      );
+
+  List<Widget> _liveParts(BuildContext context, ThemeData theme, PublicToyHost host) {
+    final turn = host.turn;
+    final now = DateTime.now();
+    String? holdText = switch (host.hold) {
+      'owner' => 'Paused. The turn clock has stopped.',
+      'partner' => 'A partner of yours has taken over. The turn clock has stopped.',
+      'away' => 'Reconnecting…',
+      _ => null,
+    };
+    if (!host.connected) holdText = 'Connecting…';
+
+    String turnText(PublicTurn t) {
+      final grace = t.graceEndsAt;
+      if (grace != null) return 'Someone is waiting: hands over in ${publicTurnClock(grace.difference(now))}';
+      final left = t.endsAt.difference(now);
+      if (left.isNegative) return host.waiting.isEmpty ? 'Turn over; keeps control until someone joins' : 'Turn over';
+      return '${publicTurnClock(left)} left';
+    }
+
+    return [
+      Card(
+        key: const Key('public-toy-turn'),
+        color: theme.colorScheme.primary.withValues(alpha: 0.10),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (holdText != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(holdText, style: TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600)),
+                ),
+              if (turn == null)
+                const Text('Nobody in control. The first person to join the queue gets the controls.')
+              else ...[
+                Row(children: [
+                  const Icon(Icons.sensors_rounded, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${turn.member.label} is in control${turn.member.partner ? ' (your partner)' : ''}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ]),
+                Text(turnText(turn), key: const Key('public-toy-time')),
+              ],
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                alignment: WrapAlignment.end,
+                children: [
+                  if (turn != null)
+                    OutlinedButton(key: const Key('public-toy-skip'), onPressed: host.skip, child: const Text('Skip')),
+                  if (turn != null)
+                    OutlinedButton(
+                      key: const Key('public-toy-block'),
+                      onPressed: () => _confirmBlock(context, host, turn.member),
+                      child: const Text('Block'),
+                    ),
+                  OutlinedButton(
+                    key: const Key('public-toy-pause'),
+                    onPressed: () => host.setPaused(!host.paused),
+                    child: Text(host.paused ? 'Resume' : 'Pause'),
+                  ),
+                  FilledButton(
+                    key: const Key('public-toy-end'),
+                    style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+                    onPressed: () => host.setLive(false),
+                    child: const Text('End session'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (host.waiting.isNotEmpty) ...[
+        const SizedBox(height: 6),
+        Text('Waiting (${host.waiting.length})', style: const TextStyle(fontWeight: FontWeight.w600)),
+        for (final (i, m) in host.waiting.indexed)
+          ListTile(
+            key: Key('public-toy-waiting-$i'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: CircleAvatar(radius: 12, child: Text('${i + 1}', style: const TextStyle(fontSize: 11))),
+            title: Text(m.label),
+            subtitle: Text([
+              if (m.partner) 'Your partner',
+              if (!m.connected) 'Page closed',
+            ].join(' · ')),
+            trailing: PopupMenuButton<String>(
+              onSelected: (v) => v == 'block' ? _confirmBlock(context, host, m) : host.removeFromQueue(m),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'remove', child: Text('Take out of the queue')),
+                PopupMenuItem(value: 'block', child: Text('Block for this session')),
+              ],
+            ),
+          ),
+      ] else
+        _hint(theme, 'Nobody is waiting.'),
+    ];
+  }
+
+  Future<void> _confirmBlock(BuildContext context, PublicToyHost host, PublicQueueMember m) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Block ${m.label}?'),
+        content: const Text('They leave the queue and cannot join again until this session ends.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Block')),
+        ],
+      ),
+    );
+    if (ok == true) host.block(m);
+  }
+
+
+  Widget _hint(ThemeData theme, String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Text(text, style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withValues(alpha: 0.65))),
+      );
 }

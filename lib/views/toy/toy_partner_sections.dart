@@ -7,6 +7,7 @@ import '../../services/toy/toy_models.dart';
 import '../../services/toy/public_toy_host.dart';
 import '../../services/toy/toy_remote.dart';
 import '../../services/toy/toy_service.dart';
+import 'public_toy_lobby_view.dart';
 import 'public_toy_section.dart';
 import 'toy_control_view.dart';
 import 'toy_manager_sheet.dart';
@@ -14,32 +15,24 @@ import 'toy_manager_sheet.dart';
 /// The app's navigator, for what the banner above it opens (the page chat).
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
-/// Your page's chat on its own, over whatever screen you're on.
-Future<void> showPublicChatSheet(BuildContext context, PublicToyHost host) => showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(12, 0, 12, 12 + MediaQuery.of(ctx).viewInsets.bottom),
-        child: SingleChildScrollView(child: PublicChatPanel(host: host)),
-      ),
-    );
 
 /// Your own toy on the player's main screen: connect it, control it, and see
 /// whether a partner is steering it, without going into Settings. Hidden for
 /// anyone who has never connected a toy.
 class YourToyDashboardCard extends StatelessWidget {
-  const YourToyDashboardCard({super.key, this.host, this.toy});
+  const YourToyDashboardCard({super.key, this.host, this.toy, this.publicHost});
 
   final ToyRemoteHost? host;
   final ToyService? toy;
+  final PublicToyHost? publicHost;
 
   @override
   Widget build(BuildContext context) {
     final host = this.host ?? ToyRemoteHost.instance;
     final toy = this.toy ?? ToyService.instance;
+    final pub = publicHost ?? PublicToyHost.instance;
     return ListenableBuilder(
-      listenable: Listenable.merge([host, toy]),
+      listenable: Listenable.merge([host, toy, pub]),
       builder: (context, _) {
         final connected = toy.isConnected;
         final connecting = toy.state == ToyConnectionState.connecting;
@@ -126,10 +119,39 @@ class YourToyDashboardCard extends StatelessWidget {
                       onPressed: () => ToyManagerSheet.show(context),
                     ),
                   ]),
-                  const SizedBox(height: 10),
+                  if (pub.enabled && pub.hasProfile)
+                    SwitchListTile(
+                      key: const Key('dashboard-your-toy-live'),
+                      contentPadding: const EdgeInsets.only(right: 8),
+                      dense: true,
+                      secondary: Icon(Icons.sensors_rounded, color: pub.live ? theme.colorScheme.primary : muted),
+                      title: const Text('Go live', style: TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        pub.live ? publicLiveSummary(pub) : 'Visitors to your page take turns with your toy',
+                        key: const Key('dashboard-your-toy-live-status'),
+                      ),
+                      value: pub.live,
+                      onChanged: (on) {
+                        pub.setLive(on);
+                        if (on && !connected && !connecting) toy.reconnectRemembered();
+                      },
+                    )
+                  else
+                    const SizedBox(height: 10),
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: Row(children: [
+                      if (pub.live) ...[
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            key: const Key('dashboard-your-toy-chat'),
+                            onPressed: () => PublicToyLobbyView.open(context, host: pub),
+                            icon: const Icon(Icons.forum_rounded, size: 18),
+                            label: const Text('Chat'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                      ],
                       if (connected) ...[
                         Expanded(
                           child: FilledButton.icon(
@@ -400,8 +422,7 @@ class ToyRemoteBanner extends StatelessWidget {
                           borderRadius: BorderRadius.circular(16),
                           onTap: () {
                             pub.dismissChatPopup();
-                            final nav = appNavigatorKey.currentContext;
-                            if (nav != null) showPublicChatSheet(nav, pub);
+                            appNavigatorKey.currentState?.push(PublicToyLobbyView.route(host: pub));
                           },
                           child: Padding(
                             padding: const EdgeInsets.fromLTRB(14, 8, 4, 8),

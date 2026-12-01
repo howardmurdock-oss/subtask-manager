@@ -124,6 +124,7 @@ void main() {
     toy.debugSetConnected(const ConnectedToyInfo(id: 'x', name: 'Lush 3', batteryLevel: 80));
     host = PublicToyHost(player: player, connector: room.connect, quietLimit: const Duration(milliseconds: 600));
     await host.start(profile);
+    await host.setEnabled(true);
   });
 
   tearDown(() async {
@@ -147,6 +148,19 @@ void main() {
     expect(config['showToys'], true);
     expect(config['toys'], ['Lush 3']);
     expect(room.of('toy').last['toy'], {'name': 'Lush 3'}, reason: 'no more than the name while not live');
+  });
+
+  test('going live needs it allowed in the settings; disallowing it ends a session', () async {
+    await host.setEnabled(false);
+    await host.setLive(true);
+    expect(host.live, false);
+    await host.setEnabled(true);
+    await host.setLive(true);
+    expect(host.live, true);
+    await host.setEnabled(false);
+    expect(host.live, false);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(PublicToyHost.enabledKey), false);
   });
 
   test('switching on needs a public page', () async {
