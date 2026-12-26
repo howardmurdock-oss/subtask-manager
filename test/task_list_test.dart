@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orders_app/models/task_list.dart';
 import 'package:orders_app/services/task_list_service.dart';
@@ -236,5 +238,42 @@ void main() {
     expect(back.autoRepeat, true);
     expect(back.isSelf, false);
     expect(back.seriesId, run.seriesId);
+  });
+
+  group('packs', () {
+    test('a pack of lists goes out and comes back whole, as new lists', () async {
+      final a = daily(repeat: true);
+      final b = TaskListTemplate(title: 'Weekly chores', lengthMinutes: 7 * 24 * 60, tasks: [TaskItem(title: 'Hoover', points: 20, penalty: 15)]);
+      await svc.saveTemplate(a);
+      final text = svc.exportPack(TaskListPack(title: 'My routines', author: 'Sam', lists: [a, b]));
+
+      final pack = TaskListService.readPack(text);
+      expect(pack.title, 'My routines');
+      expect(pack.author, 'Sam');
+      expect(pack.lists.map((l) => l.title), ['Morning routine', 'Weekly chores']);
+      expect(pack.lists.first.autoRepeat, true);
+      expect(pack.lists.first.tasks[1].proof, TaskProof.text);
+      expect(pack.lists.last.lengthMinutes, 7 * 24 * 60);
+
+      expect(await svc.importPack(pack), 2);
+      expect(svc.templates.map((t) => t.title), ['Morning routine', 'Weekly chores', 'Morning routine']);
+      expect(svc.templates.map((t) => t.id).toSet().length, 3, reason: 'importing never overwrites a list already here');
+    });
+
+    test('a password locks it', () {
+      final text = svc.exportPack(TaskListPack(title: 'Locked', lists: [daily()]), 'hunter2');
+      expect(text.trim().startsWith('{'), false);
+      expect(() => TaskListService.readPack(text), throwsA(isA<FormatException>()));
+      expect(() => TaskListService.readPack(text, 'wrong'), throwsA(isA<FormatException>()));
+      expect(TaskListService.readPack(text, 'hunter2').lists.single.tasks.length, 3);
+    });
+
+    test('a single list on its own reads as a pack of one; other packs are turned away', () {
+      final one = TaskListService.readPack(jsonEncode(daily().toJson()));
+      expect(one.lists.single.title, 'Morning routine');
+      expect(() => TaskListService.readPack('{"title":"Orders","orders":[]}'), throwsA(isA<FormatException>()));
+      expect(() => TaskListService.readPack('{"format":"taskListPack","lists":[]}'), throwsA(isA<FormatException>()));
+      expect(() => TaskListService.readPack('not a pack'), throwsA(isA<FormatException>()));
+    });
   });
 }

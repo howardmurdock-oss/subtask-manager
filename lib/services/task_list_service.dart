@@ -3,7 +3,9 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
+import '../core/security/encryption_helper.dart';
 import '../models/task_list.dart';
 
 /// What the task lists need from the rest of the app: points, and the
@@ -151,6 +153,48 @@ class TaskListService extends ChangeNotifier {
   Future<void> deleteTemplate(String id) async {
     _templates.removeWhere((t) => t.id == id);
     _changed();
+  }
+
+  // ---- Packs ---------------------------------------------------------------------
+
+  /// [pack] as text to save or share; encrypted when [password] is given.
+  String exportPack(TaskListPack pack, [String? password]) {
+    final raw = jsonEncode(pack.toJson());
+    final pass = password?.trim() ?? '';
+    return pass.isEmpty ? raw : EncryptionHelper.encryptString(raw, pass);
+  }
+
+  /// Reads a pack (or a single list) from [raw] without adding it. Throws
+  /// [FormatException] when it can't be read, or needs a password.
+  static TaskListPack readPack(String raw, [String? password]) {
+    var text = raw.trim();
+    final pass = password?.trim() ?? '';
+    if (!text.startsWith('{')) {
+      if (pass.isEmpty) throw const FormatException('This pack is locked. Enter its password.');
+      try {
+        text = EncryptionHelper.decryptString(text, pass);
+      } catch (_) {
+        throw const FormatException("That password doesn't open this pack.");
+      }
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      throw const FormatException("This isn't a task list pack.");
+    }
+    if (decoded is! Map) throw const FormatException("This isn't a task list pack.");
+    return TaskListPack.fromJson(Map<String, dynamic>.from(decoded));
+  }
+
+  /// Adds every list in [pack] to the lists written here, each as a new list
+  /// so nothing already here is overwritten. Returns how many were added.
+  Future<int> importPack(TaskListPack pack) async {
+    for (final l in pack.lists.reversed) {
+      _templates.insert(0, l.copyWith(id: const Uuid().v4()));
+    }
+    _changed();
+    return pack.lists.length;
   }
 
   // ---- The player's side ---------------------------------------------------------

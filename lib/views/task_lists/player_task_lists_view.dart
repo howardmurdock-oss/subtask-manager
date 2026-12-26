@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../models/task_list.dart';
 import '../../services/task_list_service.dart';
 import 'task_list_editor.dart';
+import 'task_list_packs.dart';
 import 'task_list_run_view.dart';
 
 /// Asks when a list should start: now, or a chosen day and time.
@@ -77,6 +78,7 @@ class PlayerTaskListsView extends StatelessWidget {
             if (!canSetOwn)
               Text('Setting your own task lists needs the Patreon code, as Quests do.', style: TextStyle(color: muted))
             else ...[
+              TaskListPackButtons(service: service),
               for (final t in service.templates) _templateTile(context, t),
               const SizedBox(height: 4),
               OutlinedButton.icon(
@@ -139,11 +141,7 @@ class PlayerTaskListsView extends StatelessWidget {
             if (edited != null) await service.saveTemplate(edited);
           },
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            IconButton(
-              tooltip: 'Delete',
-              icon: const Icon(Icons.delete_outline_rounded),
-              onPressed: () => service.deleteTemplate(t.id),
-            ),
+            TaskListTemplateMenu(service: service, list: t),
             FilledButton(
               key: Key('task-template-start-${t.id}'),
               onPressed: () async {

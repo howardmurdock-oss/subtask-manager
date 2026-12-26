@@ -7,6 +7,7 @@ import '../../services/task_list_service.dart';
 import '../../widgets/base64_image.dart';
 import 'player_task_lists_view.dart' show pickTaskListStart;
 import 'task_list_editor.dart';
+import 'task_list_packs.dart';
 import 'task_list_run_view.dart' show taskRunStatus, taskWhen;
 
 /// The director's task lists: proof to check, how partners' lists stand, and
@@ -80,6 +81,7 @@ class DirectorTaskListsView extends StatelessWidget {
             ],
             const SizedBox(height: 16),
             _heading(theme, 'YOUR LISTS'),
+            TaskListPackButtons(service: service, author: sync.nickname),
             for (final t in service.templates)
               Card(
                 key: Key('task-template-${t.id}'),
@@ -92,10 +94,11 @@ class DirectorTaskListsView extends StatelessWidget {
                     if (edited != null) await service.saveTemplate(edited);
                   },
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                    IconButton(
-                      tooltip: 'Delete',
-                      icon: const Icon(Icons.delete_outline_rounded),
-                      onPressed: () => service.deleteTemplate(t.id),
+                    TaskListTemplateMenu(
+                      service: service,
+                      list: t,
+                      author: sync.nickname,
+                      onSendInChat: () => sendTaskListsInChat(context, sync, recipients(), [t]),
                     ),
                     FilledButton(
                       key: Key('task-template-send-${t.id}'),

@@ -147,6 +147,7 @@ class TaskListTemplate {
       );
 
   TaskListTemplate copyWith({
+    String? id,
     String? title,
     String? description,
     List<TaskItem>? tasks,
@@ -154,7 +155,7 @@ class TaskListTemplate {
     bool? autoRepeat,
   }) =>
       TaskListTemplate(
-        id: id,
+        id: id ?? this.id,
         title: title ?? this.title,
         description: description ?? this.description,
         tasks: tasks ?? List.of(this.tasks),
@@ -162,6 +163,72 @@ class TaskListTemplate {
         autoRepeat: autoRepeat ?? this.autoRepeat,
         createdAt: createdAt,
       );
+}
+
+/// One or more task lists bundled to share: saved as a .taskpack file,
+/// copied as text, or sent in chat. Importing adds them to "your lists".
+class TaskListPack {
+  TaskListPack({
+    required this.title,
+    this.description = '',
+    this.author = '',
+    DateTime? createdAt,
+    required this.lists,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  /// Marks the JSON as a task list pack, so other pack kinds aren't taken
+  /// for one.
+  static const String format = 'taskListPack';
+
+  /// Most lists, and tasks per list, taken from one pack.
+  static const int maxLists = 100;
+  static const int maxTasks = 200;
+
+  final String title;
+  final String description;
+  final String author;
+  final DateTime createdAt;
+  final List<TaskListTemplate> lists;
+
+  int get taskCount => lists.fold(0, (sum, l) => sum + l.tasks.length);
+
+  Map<String, dynamic> toJson() => {
+        'format': format,
+        'version': 1,
+        'title': title,
+        'description': description,
+        'author': author,
+        'createdAt': createdAt.toIso8601String(),
+        'lists': lists.map((l) => l.toJson()).toList(),
+      };
+
+  /// Reads a pack, or a single list on its own. Throws [FormatException]
+  /// for anything else.
+  factory TaskListPack.fromJson(Map<String, dynamic> json) {
+    if (json['format'] == format && json['lists'] is List) {
+      final lists = (json['lists'] as List)
+          .whereType<Map>()
+          .take(maxLists)
+          .map((l) => _trimmed(TaskListTemplate.fromJson(Map<String, dynamic>.from(l))))
+          .toList();
+      if (lists.isEmpty) throw const FormatException('This pack has no task lists in it.');
+      return TaskListPack(
+        title: (json['title'] as String?)?.trim().isNotEmpty == true ? (json['title'] as String).trim() : 'Task lists',
+        description: json['description'] as String? ?? '',
+        author: json['author'] as String? ?? '',
+        createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+        lists: lists,
+      );
+    }
+    if (json['tasks'] is List && json.containsKey('lengthMinutes')) {
+      final list = _trimmed(TaskListTemplate.fromJson(json));
+      return TaskListPack(title: list.title, description: list.description, lists: [list]);
+    }
+    throw const FormatException("This isn't a task list pack.");
+  }
+
+  static TaskListTemplate _trimmed(TaskListTemplate l) =>
+      l.tasks.length <= maxTasks ? l : l.copyWith(tasks: l.tasks.take(maxTasks).toList());
 }
 
 /// Where one task stands in a run.

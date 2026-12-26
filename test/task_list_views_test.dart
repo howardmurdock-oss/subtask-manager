@@ -124,4 +124,33 @@ void main() {
     expect(find.byKey(const Key('dashboard-task-lists')), findsOneWidget);
     expect(find.text('0/2'), findsOneWidget);
   });
+
+  testWidgets('importing a pasted pack adds its lists; a list\'s menu offers export', (tester) async {
+    bigScreen(tester);
+    final text = svc.exportPack(TaskListPack(title: 'Shared', lists: [
+      TaskListTemplate(title: 'Evening wind-down', tasks: [TaskItem(title: 'Lights out')]),
+    ]));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: PlayerTaskListsView(service: svc, canSetOwn: true))));
+    expect(find.byKey(const Key('task-pack-export-open')), findsNothing, reason: 'nothing to export yet');
+
+    await tester.tap(find.byKey(const Key('task-pack-import-open')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('task-pack-text')), text);
+    await tester.tap(find.byKey(const Key('task-pack-import')));
+    await tester.pumpAndSettle();
+
+    expect(svc.templates.single.title, 'Evening wind-down');
+    expect(find.text('Evening wind-down'), findsOneWidget);
+    expect(find.textContaining('Added "Evening wind-down"'), findsOneWidget);
+    expect(find.byKey(const Key('task-pack-export-open')), findsOneWidget);
+
+    await tester.tap(find.byKey(Key('task-template-menu-${svc.templates.single.id}')));
+    await tester.pumpAndSettle();
+    expect(find.text('Export as pack'), findsOneWidget);
+    expect(find.text('Send pack in chat'), findsNothing, reason: 'the player view has no chat send');
+    await tester.tap(find.text('Export as pack'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('task-pack-save')), findsOneWidget);
+    expect(find.byKey(const Key('task-pack-copy')), findsOneWidget);
+  });
 }
