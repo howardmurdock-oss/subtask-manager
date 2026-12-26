@@ -75,7 +75,7 @@ class _TaskListEditorState extends State<TaskListEditor> {
               key: const Key('task-list-custom-days'),
               controller: days,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Days'),
+              decoration: _labelled('Days'),
             ),
           ),
           const SizedBox(width: 12),
@@ -84,7 +84,7 @@ class _TaskListEditorState extends State<TaskListEditor> {
               key: const Key('task-list-custom-hours'),
               controller: hours,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Hours'),
+              decoration: _labelled('Hours'),
             ),
           ),
         ]),
@@ -134,15 +134,15 @@ class _TaskListEditorState extends State<TaskListEditor> {
                   key: const Key('task-list-title'),
                   controller: _title,
                   maxLength: 60,
-                  decoration: const InputDecoration(labelText: 'Name', hintText: 'e.g. Morning routine', counterText: ''),
+                  decoration: _labelled('Name', hint: 'e.g. Morning routine', noCounter: true),
                   onChanged: (_) => setState(() {}),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 16),
                 TextField(
                   key: const Key('task-list-description'),
                   controller: _description,
                   maxLines: 2,
-                  decoration: const InputDecoration(labelText: 'Description (optional)'),
+                  decoration: _labelled('Description (optional)'),
                 ),
                 const SizedBox(height: 16),
                 const Text('Each run lasts', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -264,23 +264,24 @@ class _TaskDialogState extends State<_TaskDialog> {
             controller: _title,
             autofocus: true,
             maxLength: 80,
-            decoration: const InputDecoration(labelText: 'Task', counterText: ''),
+            decoration: _labelled('Task', hint: 'What needs doing', noCounter: true),
             onChanged: (_) => setState(() {}),
           ),
+          const SizedBox(height: 16),
           TextField(
             key: const Key('task-description'),
             controller: _description,
             maxLines: 2,
-            decoration: const InputDecoration(labelText: 'Details (optional)'),
+            decoration: _labelled('Details (optional)'),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 16),
           Row(children: [
             Expanded(
               child: TextField(
                 key: const Key('task-points'),
                 controller: _points,
                 keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Points if done'),
+                decoration: _labelled('Reward', hint: 'Points if done'),
               ),
             ),
             const SizedBox(width: 12),
@@ -289,7 +290,7 @@ class _TaskDialogState extends State<_TaskDialog> {
                 key: const Key('task-penalty'),
                 controller: _penalty,
                 keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Lost if missed'),
+                decoration: _labelled('Penalty', hint: 'Points if missed'),
               ),
             ),
           ]),
@@ -341,3 +342,12 @@ class _TaskDialogState extends State<_TaskDialog> {
     );
   }
 }
+
+/// The app theme hides field labels once something is typed; here every
+/// field keeps its label above it so the numbers stay readable.
+InputDecoration _labelled(String label, {String? hint, bool noCounter = false}) => InputDecoration(
+      labelText: label,
+      hintText: hint,
+      counterText: noCounter ? '' : null,
+      floatingLabelBehavior: FloatingLabelBehavior.always,
+    );
