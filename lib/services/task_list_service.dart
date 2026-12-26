@@ -319,10 +319,24 @@ class TaskListService extends ChangeNotifier {
   }
 
   /// A list the player set themselves, run again from now.
-  TaskListRun? runAgain(String runId) {
+  TaskListRun? runAgain(String runId, {DateTime? startsAt}) {
     final run = runById(runId);
     if (run == null || !run.isSelf) return null;
-    return startSelf(run.list);
+    return startSelf(run.list, startsAt: startsAt);
+  }
+
+  /// Whether [run] can be cleared from the past lists: it has ended, and no
+  /// proof on it is still waiting for the director.
+  static bool canClear(TaskListRun run) => run.ended && run.awaitingReview == 0;
+
+  /// Takes an ended list out of the past lists. Points it gave or took stay
+  /// as they are, and in the points history.
+  bool clearFromHistory(String runId) {
+    final run = runById(runId);
+    if (run == null || !canClear(run)) return false;
+    _runs.remove(run);
+    _changed();
+    return true;
   }
 
   /// Settles whatever is due: lists whose time ran out, and the next run of

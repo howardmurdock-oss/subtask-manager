@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../core/utils/image_compressor.dart';
 import '../../models/task_list.dart';
 import '../../services/task_list_service.dart';
+import 'player_task_lists_view.dart' show pickTaskListStart;
 import '../../widgets/base64_image.dart';
 
 /// "3h 20m", "2d 4h", "12m": what's left of a window, roughly.
@@ -59,7 +60,7 @@ class TaskListRunView extends StatelessWidget {
         return Scaffold(
           appBar: AppBar(
             title: Text(run.list.title),
-            actions: [if (run.isSelf) _selfMenu(context, run)],
+            actions: [if (run.isSelf || TaskListService.canClear(run)) _menu(context, run)],
           ),
           body: SafeArea(
             child: Center(
@@ -137,11 +138,35 @@ class TaskListRunView extends StatelessWidget {
     );
   }
 
-  Widget _selfMenu(BuildContext context, TaskListRun run) => PopupMenuButton<String>(
+  Widget _menu(BuildContext context, TaskListRun run) => PopupMenuButton<String>(
         key: const Key('task-run-menu'),
         onSelected: (v) async {
           if (v == 'stop') service.stopRepeating(run.id);
-          if (v == 'end') {
+          if (v == 'again') {
+            final at = await pickTaskListStart(context, action: 'Run it');
+            if (at == null || !context.mounted) return;
+            final next = service.runAgain(run.id, startsAt: at);
+            if (next != null) {
+              Navigator.of(context).pushReplacement(
+                MaterialPageRoute(builder: (_) => TaskListRunView(service: service, runId: next.id)),
+              );
+            }
+          }
+          if (v == 'clear') {
+            final ok = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Clear this from past lists?'),
+                content: const Text('The points it gave or took stay as they are.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep it')),
+                  FilledButton(key: const Key('task-run-clear-confirm'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear')),
+                ],
+              ),
+            );
+            if (ok == true && service.clearFromHistory(run.id) && context.mounted) Navigator.of(context).pop();
+          }
+          if (v == 'end' && context.mounted) {
             final ok = await showDialog<bool>(
               context: context,
               builder: (ctx) => AlertDialog(
@@ -158,7 +183,19 @@ class TaskListRunView extends StatelessWidget {
         },
         itemBuilder: (_) => [
           if (run.repeatsNext) const PopupMenuItem(value: 'stop', child: Text('Stop repeating')),
-          if (!run.ended) const PopupMenuItem(value: 'end', child: Text('End now')),
+          if (!run.ended && run.isSelf) const PopupMenuItem(value: 'end', child: Text('End now')),
+          if (run.ended && run.isSelf)
+            const PopupMenuItem(
+              key: Key('task-run-menu-again'),
+              value: 'again',
+              child: ListTile(leading: Icon(Icons.replay_rounded), title: Text('Run it again')),
+            ),
+          if (TaskListService.canClear(run))
+            const PopupMenuItem(
+              key: Key('task-run-menu-clear'),
+              value: 'clear',
+              child: ListTile(leading: Icon(Icons.delete_sweep_outlined), title: Text('Clear from past lists')),
+            ),
         ],
       );
 

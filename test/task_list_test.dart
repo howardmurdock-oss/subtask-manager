@@ -276,4 +276,24 @@ void main() {
       expect(() => TaskListService.readPack('not a pack'), throwsA(isA<FormatException>()));
     });
   });
+
+  test('clearing past lists: only ended ones, and never with proof still waiting', () {
+    final own = svc.startSelf(daily())!;
+    expect(svc.clearFromHistory(own.id), false, reason: 'still under way');
+    svc.endNow(own.id);
+    final lost = link.total;
+    expect(svc.clearFromHistory(own.id), true);
+    expect(svc.runById(own.id), isNull);
+    expect(link.total, lost, reason: 'points stay as they were');
+
+    final theirs = fromDirector(daily());
+    svc.receive(theirs);
+    svc.complete(theirs.id, 'log', text: 'done');
+    clock = start.add(const Duration(days: 1, minutes: 1));
+    svc.tick();
+    expect(svc.runById(theirs.id)!.ended, true);
+    expect(svc.clearFromHistory(theirs.id), false, reason: 'the note is still waiting for the director');
+    svc.applyReview(theirs.id, 'log', approved: true);
+    expect(svc.clearFromHistory(theirs.id), true);
+  });
 }

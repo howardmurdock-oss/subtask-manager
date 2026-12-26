@@ -153,4 +153,37 @@ void main() {
     expect(find.byKey(const Key('task-pack-save')), findsOneWidget);
     expect(find.byKey(const Key('task-pack-copy')), findsOneWidget);
   });
+
+  testWidgets('a past list\'s menu: run it again, or clear it from past lists', (tester) async {
+    bigScreen(tester);
+    final run = svc.startSelf(TaskListTemplate(title: 'Daily', tasks: [TaskItem(title: 'One')]))!;
+    svc.endNow(run.id);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: PlayerTaskListsView(service: svc, canSetOwn: true))));
+    await tester.tap(find.byKey(Key('task-run-${run.id}')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('task-run-menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('Run it again'), findsOneWidget);
+    await tester.tap(find.text('Run it again'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('task-start-now')));
+    await tester.pumpAndSettle();
+    expect(svc.current.single.list.title, 'Daily', reason: 'a fresh run is under way');
+
+    // Back to the old one and clear it.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(Key('task-run-${run.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('task-run-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clear from past lists'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('task-run-clear-confirm')));
+    await tester.pumpAndSettle();
+    expect(svc.runById(run.id), isNull);
+    expect(svc.history, isEmpty);
+    expect(find.byKey(Key('task-run-${run.id}')), findsNothing, reason: 'back on the tab, and it is gone');
+  });
 }
