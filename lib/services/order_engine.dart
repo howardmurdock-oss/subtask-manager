@@ -725,6 +725,38 @@ class OrderEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// One task of a task list done (points earned) or left undone when the
+  /// list ended (penalty taken): logged under its own title, and counted in
+  /// the completed and failed totals like an order.
+  void recordTaskResult({
+    required String title,
+    required String listTitle,
+    required int delta,
+    required bool success,
+    required String reason,
+  }) {
+    final now = DateTime.now();
+    final logEntry = DisciplineLogEntry(
+      id: 'task_${now.microsecondsSinceEpoch}',
+      orderTitle: '[$listTitle] $title',
+      category: 'Task List',
+      tier: 1,
+      tokenDelta: delta,
+      isSuccess: success,
+      reason: reason,
+      timestamp: now,
+    );
+    _stats = _stats.copyWith(
+      tokens: max(0, _stats.tokens + delta),
+      totalCompleted: _stats.totalCompleted + (success ? 1 : 0),
+      totalFailed: _stats.totalFailed + (success ? 0 : 1),
+      lastActiveDate: success ? now : _stats.lastActiveDate,
+      history: List<DisciplineLogEntry>.from(_stats.history)..insert(0, logEntry),
+    );
+    _saveStats();
+    notifyListeners();
+  }
+
   /// Adjust tokens directly (e.g. manual director reward/punishment)
   void adjustTokens(int delta, String reason) {
     final now = DateTime.now();

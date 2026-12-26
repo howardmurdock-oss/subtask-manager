@@ -1067,6 +1067,39 @@ class DirectiveSyncTaskHandler extends TaskHandler {
           TimerNotice.announce(msg);
           break;
 
+        // Task lists: the app applies them when it opens; the news can't wait.
+        case SyncMessageType.dispatchTaskList:
+          _queuePendingSyncMessage(msg);
+          final rawRun = msg.payload['run'];
+          final rawList = rawRun is Map ? rawRun['list'] : null;
+          final listTitle = (rawList is Map ? rawList['title'] : null) as String? ?? 'Task list';
+          final taskCount = (rawList is Map && rawList['tasks'] is List) ? (rawList['tasks'] as List).length : 0;
+          NotificationService.showOrderDispatchedNotification(
+            title: 'Task list: $listTitle',
+            description: '$taskCount tasks from ${msg.payload['senderName'] ?? 'your director'}.',
+            assignerName: msg.payload['senderName'] as String?,
+          );
+          break;
+
+        case SyncMessageType.taskListProof:
+          _queuePendingSyncMessage(msg);
+          NotificationService.showProofSubmittedNotification(
+            title: '${msg.payload['listTitle'] ?? 'Task list'}: ${msg.payload['taskTitle'] ?? 'a task'}',
+            senderName: msg.payload['senderName'] as String?,
+          );
+          break;
+
+        case SyncMessageType.taskListReview:
+          _queuePendingSyncMessage(msg);
+          final approved = msg.payload['approved'] == true;
+          NotificationService.showProofReviewedNotification(
+            title: msg.payload['taskTitle'] as String? ?? 'A task',
+            approved: approved,
+            reviewerName: msg.payload['senderName'] as String?,
+            tokensAwarded: approved ? (msg.payload['points'] as num?)?.toInt() : null,
+          );
+          break;
+
         // Liveness and state chatter: stale by the time the app opens, which
         // asks for current state itself.
         case SyncMessageType.ping:

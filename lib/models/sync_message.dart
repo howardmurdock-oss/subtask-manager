@@ -45,6 +45,21 @@ enum SyncMessageType {
 
   /// A partner's toy came online or went offline for live control with us.
   toyStatus,
+
+  /// A director sends a task list run to their player.
+  dispatchTaskList,
+
+  /// The player's run of a director's list, as it stands now (no photos).
+  taskListState,
+
+  /// Proof for one task of a director's list, photo included.
+  taskListProof,
+
+  /// The director's decision on that proof.
+  taskListReview,
+
+  /// The director stops a list repeating, or calls it off.
+  taskListControl,
 }
 
 class SyncMessage {
