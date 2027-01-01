@@ -12,6 +12,7 @@ import 'services/toy/toy_peer.dart';
 import 'services/storage_service.dart';
 import 'services/partner_service.dart';
 import 'services/chat_service.dart';
+import 'services/task_list_service.dart';
 import 'services/quest_service.dart';
 import 'services/schedule_service.dart';
 import 'services/background_link_service.dart';
@@ -54,6 +55,12 @@ void main(List<String> args) async {
 
   final syncService = SyncService(orderEngine);
   syncService.attachServices(partnerService, chatService, questService: questService);
+  // Task lists: before init, so lists that arrived while the app was closed
+  // reach them when the queue is drained.
+  final taskListService = TaskListService();
+  syncService.attachTaskLists(taskListService);
+  await taskListService.load();
+  taskListService.startTicking();
   final isPinLocked = securityService.isPinRequired && !securityService.isUnlocked;
   await DebugSettings.instance.load();
   await syncService.init(deferNetwork: isPinLocked);
@@ -119,6 +126,7 @@ void main(List<String> args) async {
         ChangeNotifierProvider.value(value: partnerService),
         ChangeNotifierProvider.value(value: chatService),
         ChangeNotifierProvider.value(value: questService),
+        ChangeNotifierProvider.value(value: taskListService),
         ChangeNotifierProvider.value(value: scheduleService),
         ChangeNotifierProvider.value(value: syncService),
         ChangeNotifierProvider.value(value: timerService),

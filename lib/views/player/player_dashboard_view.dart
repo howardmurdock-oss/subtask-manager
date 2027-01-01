@@ -16,6 +16,7 @@ import '../scheduling/schedule_order_dialog.dart';
 import '../../services/quest_service.dart';
 import '../../models/quest_item.dart';
 import '../quests/player_quest_view.dart';
+import '../task_lists/task_lists_dashboard_card.dart';
 import '../../services/debug_settings.dart';
 import '../../widgets/base64_image.dart';
 import '../../models/chastity_timer.dart';
@@ -1088,6 +1089,9 @@ class PlayerDashboardView extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 20),
+
+        // Task lists under way.
+        const TaskListsDashboardCard(),
 
         // Active Quest Protocol Card
         if (hasActiveQuest) ...[

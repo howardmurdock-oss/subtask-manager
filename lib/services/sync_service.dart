@@ -15,6 +15,7 @@ import '../models/active_redemption.dart';
 import '../models/partner_contact.dart';
 import '../models/chat_message.dart';
 import '../models/quest_item.dart';
+import '../models/task_list.dart';
 import '../core/security/encryption_helper.dart';
 import '../core/security/pairing_crypto.dart';
 import '../core/notifications/notification_service.dart';
@@ -25,6 +26,7 @@ import 'push_service.dart';
 import 'worker_socket_service.dart';
 import 'chat_service.dart';
 import 'quest_service.dart';
+import 'task_list_service.dart';
 import 'chastity_timer_service.dart';
 import 'timer_notice.dart';
 import 'patreon_sponsorship.dart';
@@ -654,7 +656,12 @@ class SyncService extends ChangeNotifier {
             // The background isolate marked this id processed the moment it
             // arrived; leaving that in place would make the real handler skip it.
             _processedMessageIds.remove(msg.id);
-            await _handleSyncMessage(msg);
+            _replayingQueued = true;
+            try {
+              await _handleSyncMessage(msg);
+            } finally {
+              _replayingQueued = false;
+            }
           } catch (e) {
             if (kDebugMode) print('Error applying handed-over background message: $e');
           }
@@ -1798,6 +1805,245 @@ class SyncService extends ChangeNotifier {
   }
 
   // -------------------------------------------------------------------------
+  // Task lists
+  //
+  // A director sends a run of a list; the player's device keeps it, closes
+  // it when its time is up and starts the next run of a repeating one, and
+  // reports how it stands after every change. Proof for a task travels on
+  // its own, with its photo; the reports leave photos out.
+  // -------------------------------------------------------------------------
+
+  TaskListService? _taskLists;
+
+  /// Applying a message the background isolate already announced: no second
+  /// notification for it.
+  bool _replayingQueued = false;
+  TaskListService? get taskLists => _taskLists;
+
+  void attachTaskLists(TaskListService service) {
+    _taskLists = service;
+    service.link = _TaskListBridge(this);
+  }
+
+  String get _myTaskName => _nickname.isNotEmpty ? _nickname : (_role == ConnectionRole.director ? 'Director' : 'Player');
+
+  /// Sends [list] to [partner], starting at [startsAt] (now if null). To
+  /// "Myself" it starts here as the player's own list. False if it could
+  /// not be sent.
+  Future<bool> sendTaskList(PartnerContact partner, TaskListTemplate list, {DateTime? startsAt}) async {
+    final svc = _taskLists;
+    if (svc == null || list.tasks.isEmpty) return false;
+    if (partner.isSelf) return svc.startSelf(list, startsAt: startsAt) != null;
+    final code = PartnerService.normalizeCode(partner.pairingCode);
+    if (code.isEmpty) return false;
+    final from = startsAt ?? DateTime.now();
+    final run = TaskListRun(
+      list: list,
+      startsAt: from,
+      endsAt: from.add(list.length),
+      assignedByName: _myTaskName,
+      assignedByCode: _pairingCode,
+    );
+    final sent = await _sendToContact(
+      partner,
+      SyncMessage(
+        type: SyncMessageType.dispatchTaskList,
+        senderId: _deviceId,
+        payload: {'run': run.toJson(), 'senderCode': _pairingCode, 'senderName': _myTaskName},
+      ),
+    );
+    if (sent) svc.recordRemote(code, run);
+    return sent;
+  }
+
+  /// The director's decision on a partner's proof.
+  Future<bool> reviewTaskProof(String code, TaskListRun run, TaskItem task, {required bool approved, String? note}) async {
+    final contact = _contactFor(code: code);
+    if (contact == null) return false;
+    _taskLists?.markReviewed(code, run.id, task.id, approved: approved, note: note);
+    return _sendToContact(
+      contact,
+      SyncMessage(
+        type: SyncMessageType.taskListReview,
+        senderId: _deviceId,
+        payload: {
+          'runId': run.id,
+          'taskId': task.id,
+          'approved': approved,
+          'note': note,
+          'taskTitle': task.title,
+          'points': approved ? task.points : 0,
+          'senderCode': _pairingCode,
+          'senderName': _myTaskName,
+        },
+      ),
+    );
+  }
+
+  /// Stops a partner's list repeating ('stop'), or calls it off now ('cancel').
+  Future<bool> controlTaskList(String code, TaskListRun run, {required String action}) async {
+    final contact = _contactFor(code: code);
+    if (contact == null) return false;
+    _taskLists?.markControlled(code, run.seriesId, action: action);
+    return _sendToContact(
+      contact,
+      SyncMessage(
+        type: SyncMessageType.taskListControl,
+        senderId: _deviceId,
+        payload: {
+          'seriesId': run.seriesId,
+          'action': action,
+          'listTitle': run.list.title,
+          'senderCode': _pairingCode,
+          'senderName': _myTaskName,
+        },
+      ),
+    );
+  }
+
+  /// The player's side: how a director's run stands now.
+  void _reportTaskList(TaskListRun run) {
+    final contact = _contactFor(code: run.assignedByCode);
+    if (contact == null) return;
+    _sendToContact(
+      contact,
+      SyncMessage(
+        type: SyncMessageType.taskListState,
+        senderId: _deviceId,
+        payload: {'run': run.toJson(withImages: false), 'senderCode': _pairingCode, 'senderName': _myTaskName},
+      ),
+    );
+  }
+
+  void _sendTaskProof(TaskListRun run, TaskItem task, TaskEntry entry) {
+    final contact = _contactFor(code: run.assignedByCode);
+    if (contact == null) return;
+    _sendToContact(
+      contact,
+      SyncMessage(
+        type: SyncMessageType.taskListProof,
+        senderId: _deviceId,
+        payload: {
+          'runId': run.id,
+          'entry': entry.toJson(),
+          'taskTitle': task.title,
+          'listTitle': run.list.title,
+          'senderCode': _pairingCode,
+          'senderName': _myTaskName,
+        },
+      ),
+    );
+  }
+
+  /// The partner a task list message came from, if they are one and not
+  /// blocked; with their code.
+  (PartnerContact, String)? _taskSender(SyncMessage msg) {
+    final code = PartnerService.normalizeCode(msg.payload['senderCode'] as String? ?? '');
+    final contact = _contactFor(code: code, id: msg.senderId);
+    if (contact == null || contact.isBlocked || contact.isSelf) return null;
+    return (contact, PartnerService.normalizeCode(contact.pairingCode));
+  }
+
+  Future<void> _onTaskListMessage(SyncMessage msg) async {
+    final svc = _taskLists;
+    final from = _taskSender(msg);
+    if (svc == null || from == null) return;
+    final (contact, code) = from;
+    try {
+      switch (msg.type) {
+        case SyncMessageType.dispatchTaskList:
+          final raw = msg.payload['run'];
+          if (raw is! Map) return;
+          final sent = TaskListRun.fromJson(Map<String, dynamic>.from(raw));
+          // Whoever sent it is who it is from, whatever the run says.
+          final run = TaskListRun(
+            id: sent.id,
+            seriesId: sent.seriesId,
+            list: sent.list,
+            startsAt: sent.startsAt,
+            endsAt: sent.endsAt,
+            period: sent.period,
+            autoRepeat: sent.autoRepeat,
+            assignedByName: contact.displayName.isNotEmpty ? contact.displayName : sent.assignedByName,
+            assignedByCode: code,
+          );
+          final isNew = svc.runById(run.id) == null;
+          svc.receive(run);
+          if (isNew && !_replayingQueued) {
+            try {
+              NotificationService.showOrderDispatchedNotification(
+                title: 'Task list: ${run.list.title}',
+                description: '${run.list.tasks.length} tasks, ${taskListLengthLabel(run.list.lengthMinutes)}'
+                    '${run.autoRepeat ? ', repeating' : ''}. Up to ${run.list.maxPoints} points.',
+                assignerName: run.assignedByName,
+                rewardTokens: run.list.maxPoints,
+              );
+              SoundService.playAlarm();
+            } catch (_) {}
+          }
+          break;
+        case SyncMessageType.taskListState:
+          final raw = msg.payload['run'];
+          if (raw is! Map) return;
+          final run = TaskListRun.fromJson(Map<String, dynamic>.from(raw));
+          // Only lists this device sent: a partner can't report one in its name.
+          if (PartnerService.normalizeCode(run.assignedByCode ?? '') != PartnerService.normalizeCode(_pairingCode)) return;
+          svc.recordRemote(code, run);
+          break;
+        case SyncMessageType.taskListProof:
+          final raw = msg.payload['entry'];
+          final runId = msg.payload['runId'] as String? ?? '';
+          if (raw is! Map || runId.isEmpty) return;
+          svc.recordProof(code, runId, TaskEntry.fromJson(Map<String, dynamic>.from(raw)));
+          if (!_replayingQueued) try {
+            NotificationService.showProofSubmittedNotification(
+              title: '${msg.payload['listTitle'] ?? 'Task list'}: ${msg.payload['taskTitle'] ?? 'a task'}',
+              senderName: contact.displayName,
+            );
+            SoundService.playAlarm();
+          } catch (_) {}
+          break;
+        case SyncMessageType.taskListReview:
+          final runId = msg.payload['runId'] as String? ?? '';
+          final taskId = msg.payload['taskId'] as String? ?? '';
+          final run = svc.runById(runId);
+          // Only the director who sent the list decides on it.
+          if (run == null || PartnerService.normalizeCode(run.assignedByCode ?? '') != code) return;
+          final approved = msg.payload['approved'] == true;
+          svc.applyReview(runId, taskId, approved: approved, note: msg.payload['note'] as String?);
+          if (!_replayingQueued) try {
+            NotificationService.showProofReviewedNotification(
+              title: '${run.list.title}: ${msg.payload['taskTitle'] ?? 'a task'}',
+              approved: approved,
+              reviewerName: contact.displayName,
+              tokensAwarded: approved ? (msg.payload['points'] as num?)?.toInt() : null,
+            );
+          } catch (_) {}
+          break;
+        case SyncMessageType.taskListControl:
+          final seriesId = msg.payload['seriesId'] as String? ?? '';
+          final action = msg.payload['action'] == 'cancel' ? 'cancel' : 'stop';
+          final ours = svc.runs.where((r) => r.seriesId == seriesId).toList();
+          if (ours.isEmpty || ours.any((r) => PartnerService.normalizeCode(r.assignedByCode ?? '') != code)) return;
+          svc.applyControl(seriesId, action: action);
+          if (!_replayingQueued) try {
+            NotificationService.showGenericNotification(
+              title: action == 'cancel' ? 'Task list called off' : 'Task list won\'t repeat',
+              body: action == 'cancel'
+                  ? '${contact.displayName} called off "${msg.payload['listTitle'] ?? 'a list'}". Nothing more is gained or lost.'
+                  : '${contact.displayName} stopped "${msg.payload['listTitle'] ?? 'a list'}" repeating. The current one still counts.',
+            );
+          } catch (_) {}
+          break;
+        default:
+          break;
+      }
+    } catch (e) {
+      if (kDebugMode) print('Error handling ${msg.type.name}: $e');
+    }
+    notifyListeners();
+  }
+
   // Features, and the chastity timer
   //
   // Paired copies of the app tell each other which features they have, so a
@@ -1808,7 +2054,10 @@ class SyncService extends ChangeNotifier {
   // -------------------------------------------------------------------------
 
   /// What this copy of the app can do, as announced to partners.
-  static const Set<String> myFeatures = {'chastityTimer'};
+  static const Set<String> myFeatures = {'chastityTimer', taskListsFeature};
+
+  /// Announced by copies that can take task lists.
+  static const String taskListsFeature = 'taskLists';
   static const String partnerFeaturesKey = 'partner_features_v1';
 
   /// Partner pairing code -> the features their copy announced. A code with
@@ -3940,6 +4189,14 @@ class SyncService extends ChangeNotifier {
         await _onFeatureHello(msg);
         break;
 
+      case SyncMessageType.dispatchTaskList:
+      case SyncMessageType.taskListState:
+      case SyncMessageType.taskListProof:
+      case SyncMessageType.taskListReview:
+      case SyncMessageType.taskListControl:
+        await _onTaskListMessage(msg);
+        break;
+
       case SyncMessageType.timerShare:
         await _onTimerShare(msg);
         break;
@@ -5032,4 +5289,23 @@ class _SyncToyContext implements ToyRemoteContext {
 
   @override
   String topicFor(String code) => SyncService.getHashedTopic(code);
+}
+
+/// Task lists' way to points and to the director.
+class _TaskListBridge implements TaskListLink {
+  _TaskListBridge(this.sync);
+  final SyncService sync;
+
+  @override
+  void award(int delta, {required String title, required String listTitle, required bool success, required String reason}) {
+    sync._engine.recordTaskResult(title: title, listTitle: listTitle, delta: delta, success: success, reason: reason);
+    // The director's dashboard shows the balance it was last sent.
+    sync.broadcastPlayerState();
+  }
+
+  @override
+  void runChanged(TaskListRun run) => sync._reportTaskList(run);
+
+  @override
+  void proofSubmitted(TaskListRun run, TaskItem task, TaskEntry entry) => sync._sendTaskProof(run, task, entry);
 }

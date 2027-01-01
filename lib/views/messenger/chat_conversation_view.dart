@@ -15,6 +15,8 @@ import '../../services/partner_service.dart';
 import '../../services/sync_service.dart';
 import '../../services/order_engine.dart';
 import '../../services/quest_service.dart';
+import '../../services/task_list_service.dart';
+import '../task_lists/task_list_packs.dart';
 import '../../core/utils/image_compressor.dart';
 import '../../widgets/linkable_text.dart';
 
@@ -915,6 +917,19 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                     _showSendQuestPackPicker();
                   },
                 ),
+                ListTile(
+                  key: const Key('chat-share-task-lists'),
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.tealAccent.withOpacity(0.15),
+                    child: const Icon(Icons.checklist_rounded, color: Colors.tealAccent),
+                  ),
+                  title: const Text('Share Task Lists', style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: const Text('Send daily or weekly routines as a pack'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showSendTaskListPicker();
+                  },
+                ),
                 const Divider(height: 16),
                 ListTile(
                   leading: CircleAvatar(
@@ -1195,9 +1210,42 @@ class _ChatConversationViewState extends State<ChatConversationView> {
     );
   }
 
+  /// Picks which task lists go in a pack sent to this chat's partner.
+  Future<void> _showSendTaskListPicker() async {
+    final sync = Provider.of<SyncService>(context, listen: false);
+    final taskLists = Provider.of<TaskListService>(context, listen: false);
+    final partner = widget.partner;
+    final messenger = ScaffoldMessenger.of(context);
+    if (taskLists.templates.isEmpty) {
+      messenger.showSnackBar(const SnackBar(content: Text('No task lists to share yet. Write one under Quests > Task Lists.')));
+      return;
+    }
+    if (!sync.partnerHas(partner, SyncService.taskListsFeature)) {
+      messenger.showSnackBar(SnackBar(content: Text("${partner.displayName}'s app needs updating to take task lists.")));
+      return;
+    }
+    final lists = taskLists.templates.length == 1
+        ? taskLists.templates
+        : await pickTaskListsForPack(context, taskLists.templates, action: 'Send');
+    if (lists == null || lists.isEmpty) return;
+    final pack = taskListPackOf(lists, author: sync.nickname);
+    await sync.sendChatMessage(
+      partner,
+      'Shared Task List Pack: "${pack.title}" (${pack.lists.length == 1 ? '${pack.taskCount} tasks' : '${pack.lists.length} lists'})',
+      packType: 'taskListPack',
+      packTitle: pack.title,
+      packItemCount: pack.lists.length,
+      packData: jsonEncode(pack.toJson()),
+    );
+  }
+
   void _showPackPreviewDialog(ChatMessage msg) {
     if (msg.packData == null) return;
     final packType = msg.packType ?? 'orderPack';
+    if (packType == 'taskListPack') {
+      showTaskListPackPreview(context, Provider.of<TaskListService>(context, listen: false), msg.packData!);
+      return;
+    }
 
     try {
       final Map<String, dynamic> decoded = jsonDecode(msg.packData!);
@@ -1437,6 +1485,12 @@ class _ChatConversationViewState extends State<ChatConversationView> {
 
   Future<void> _importPackFromMessage(ChatMessage msg) async {
     if (msg.packData == null) return;
+    if (msg.packType == 'taskListPack') {
+      await importTaskListPackData(
+          ScaffoldMessenger.of(context), Provider.of<TaskListService>(context, listen: false), msg.packData!);
+      if (mounted) setState(() {});
+      return;
+    }
     final engine = Provider.of<OrderEngine>(context, listen: false);
     final questSvc = Provider.of<QuestService>(context, listen: false);
     final packType = msg.packType ?? 'orderPack';
@@ -1513,6 +1567,12 @@ class _ChatConversationViewState extends State<ChatConversationView> {
       cardIcon = Icons.hub_rounded;
       typeLabel = 'QUEST PLAYLIST';
       isInstalled = questSvc.allQuests.any((q) => q.title.toLowerCase() == (msg.packTitle ?? '').toLowerCase());
+    } else if (packType == 'taskListPack') {
+      cardColor = Colors.tealAccent;
+      cardIcon = Icons.checklist_rounded;
+      typeLabel = 'TASK LIST PACK';
+      final taskLists = Provider.of<TaskListService>(context);
+      isInstalled = taskLists.templates.any((t) => t.title.toLowerCase() == (msg.packTitle ?? '').toLowerCase());
     }
 
     return Container(
@@ -1573,7 +1633,9 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                     ? '${msg.packItemCount ?? 0} Rewards Included'
                     : packType == 'questPack'
                         ? '${msg.packItemCount ?? 0} Quests in Pack'
-                        : '${msg.packItemCount ?? 0} Chained Steps',
+                        : packType == 'taskListPack'
+                            ? ((msg.packItemCount ?? 0) == 1 ? '1 Task List' : '${msg.packItemCount ?? 0} Task Lists')
+                            : '${msg.packItemCount ?? 0} Chained Steps',
             style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withOpacity(0.7)),
           ),
           const SizedBox(height: 10),
